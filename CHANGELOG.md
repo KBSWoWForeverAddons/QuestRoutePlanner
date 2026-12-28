@@ -1,5 +1,17 @@
 # Changelog
 
+## [v1.5.2] - 2026-12-27
+
+### Added
+- **World Map target circle**: Draws a temporary cyan target circle on the World Map for your current route step (with the target mob level range when applicable) without intercepting map clicks.
+- **Level-aware mob spawn selection**: Directs lower-level players to level-appropriate monster spawn areas (such as level 49–50 Tar Beasts for *Super Sticky* instead of level 53–54 Tar Lords), while higher-level players route to whichever spawn pool is closest.
+
+### Changed
+- **Active-step stability**: Pins your current next step while you are traveling so background bag/quest-log updates don't flip your destination mid-trip, while allowing nearby unlocked pickups, turn-ins, books, and focused objectives (like *Alien Ecology* and the Un'Goro Pylons) to preempt a distant step when you're right next to them.
+- **2-opt route optimization**: Added a dependency-safe segment reversal pass to uncross circular zone loops for cleaner routing.
+- **Smarter Un'Goro Crater routing**: Waits to send you into Marshal's Refuge cave for *Crystals of Power* until you have 7 of each crystal color in your bags, defers naturally collected items (*Dinosaur Bone*, *Bloodpetal*, *Webbed Diemetradon Scale*, *Webbed Pterrordax Scale*) behind active zone tasks, and schedules the Ringo escort (*Lost!* / *A Little Help From My Friends*) last.
+- **Faster travel graph caching**: Cached temporary flight-path graphs and used squared-distance checks in `GetAccessNodes` to reduce route recompute overhead.
+
 ## [v1.5.1] - 2026-12-23
 
 ### Fixed
