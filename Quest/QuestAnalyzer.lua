@@ -1368,7 +1368,7 @@ function QA.CollectTownPrepItems(selectedQuests, activeZones, excludeInstances)
 		return prereqChildrenIndex[pid]
 	end
 
-	local function ConsiderObjective(obj, questTitle)
+	local function ConsiderObjective(obj, questTitle, questID)
 		if not (obj and obj.itemID) then return end
 		local itemID = obj.itemID
 		local itemName = obj.itemName or QRP.ItemName(itemID)
@@ -1414,10 +1414,19 @@ function QA.CollectTownPrepItems(selectedQuests, activeZones, excludeInstances)
 				required = 0,
 				questSet = {},
 				questOrder = {},
+				questNeeds = {},
 			}
 			agg[itemID] = entry
 		end
 		entry.required = entry.required + (obj.rem or 1)
+		if questID then
+			local qn = entry.questNeeds[questID]
+			if not qn then
+				qn = { count = 0, title = questTitle or ("Quest #" .. tostring(questID)) }
+				entry.questNeeds[questID] = qn
+			end
+			qn.count = qn.count + (obj.rem or 1)
+		end
 		if questTitle and not entry.questSet[questTitle] then
 			entry.questSet[questTitle] = true
 			entry.questOrder[#entry.questOrder + 1] = questTitle
@@ -1429,7 +1438,7 @@ function QA.CollectTownPrepItems(selectedQuests, activeZones, excludeInstances)
 		seenQuests[q.questID] = true
 		if not q.isComplete and q.objectives then
 			for _, obj in ipairs(q.objectives) do
-				ConsiderObjective(obj, q.title)
+				ConsiderObjective(obj, q.title, q.questID)
 			end
 		end
 		-- Look ahead in the chain (including branching follow-ups like Stone Is Better than Cloth
@@ -1442,7 +1451,7 @@ function QA.CollectTownPrepItems(selectedQuests, activeZones, excludeInstances)
 				bfsQueue[#bfsQueue + 1] = { id = cq.questID, depth = cq.chainDepth or 1 }
 				if cq.objectives then
 					for _, obj in ipairs(cq.objectives) do
-						ConsiderObjective(obj, cq.title)
+						ConsiderObjective(obj, cq.title, cq.questID)
 					end
 				end
 			end
@@ -1474,7 +1483,7 @@ function QA.CollectTownPrepItems(selectedQuests, activeZones, excludeInstances)
 													local reqCount = InferRequiredCount(nq, qObj, QuestieDB)
 													local aObj = AnalyzeObjective(idx, { numRequired = reqCount, numFulfilled = 0, finished = false, text = qObj.Text or "" }, nq, QuestieDB, ZoneDB)
 													if aObj then
-														ConsiderObjective(aObj, nq.name or ("Quest #" .. tostring(childId)))
+														ConsiderObjective(aObj, nq.name or ("Quest #" .. tostring(childId)), childId)
 													end
 												end
 											end
@@ -1506,6 +1515,7 @@ function QA.CollectTownPrepItems(selectedQuests, activeZones, excludeInstances)
 					have = inBags,
 					needed = entry.required - inBags,
 					quests = entry.questOrder,
+					questNeeds = entry.questNeeds,
 				}
 			else
 				local canCraft, prof = QA.CanCraftItem(itemID, entry.itemName)
@@ -1517,6 +1527,7 @@ function QA.CollectTownPrepItems(selectedQuests, activeZones, excludeInstances)
 					needed = entry.required - totalHave,
 					profession = prof,
 					quests = entry.questOrder,
+					questNeeds = entry.questNeeds,
 				}
 				prepItemSet[itemID] = true
 				if canCraft then
@@ -1532,6 +1543,44 @@ function QA.CollectTownPrepItems(selectedQuests, activeZones, excludeInstances)
 	table.sort(ahItems, function(a, b) return (a.itemName or "") < (b.itemName or "") end)
 	table.sort(bankItems, function(a, b) return (a.itemName or "") < (b.itemName or "") end)
 	return craftItems, ahItems, prepItemSet, bankItems
+end
+
+-- Counts how many real (non-reagent, non-specialty) bag slots are currently held by
+-- a quest's objective items and quest-provided source/tool items.
+function QA.GetQuestBagSlotsFreed(questObj)
+	if QRP.freshPreview or not (questObj and questObj.questID) then return 0 end
+	local itemSet = {}
+	if questObj.objectives then
+		for _, obj in ipairs(questObj.objectives) do
+			if obj.itemID then
+				itemSet[obj.itemID] = true
+			end
+		end
+	end
+	local QuestieDB = GetQuestie()
+	if QuestieDB and QuestieDB.GetQuest then
+		local ok, qData = pcall(QuestieDB.GetQuest, questObj.questID)
+		if ok and type(qData) == "table" then
+			if type(qData.sourceItemId) == "number" and qData.sourceItemId > 0 then
+				itemSet[qData.sourceItemId] = true
+			end
+			if type(qData.requiredSourceItems) == "table" then
+				for _, id in ipairs(qData.requiredSourceItems) do
+					if type(id) == "number" and id > 0 then
+						itemSet[id] = true
+					end
+				end
+			end
+			if type(qData.ObjectiveData) == "table" then
+				for _, qObj in ipairs(qData.ObjectiveData) do
+					if qObj and qObj.Type == "item" and type(qObj.Id) == "number" and qObj.Id > 0 then
+						itemSet[qObj.Id] = true
+					end
+				end
+			end
+		end
+	end
+	return (QRP.QuestBagSlotsUsed and QRP.QuestBagSlotsUsed(itemSet)) or 0
 end
 
 -- Helper: checks if a quest is already completed or in the provided inLogSet.

@@ -133,6 +133,56 @@ function QRP.TotalItemCount(itemID)
 	return 0
 end
 
+-- Counts free and total slots in normal general-purpose bags (0..NUM_BAG_SLOTS),
+-- excluding reagent bags and specialty bags (herb/mining/enchanting/soul/ammo/quiver).
+function QRP.FreeBagSlots()
+	if QRP.freshPreview then return 60, 60 end
+	local getFree = C_Container and C_Container.GetContainerNumFreeSlots or GetContainerNumFreeSlots
+	local getSlots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
+	if not getFree then return 0, 0 end
+	local maxBag = NUM_BAG_SLOTS or 4
+	local totalFree, totalSlots = 0, 0
+	for bag = 0, maxBag do
+		local ok, free, bagType = pcall(getFree, bag)
+		if ok and type(free) == "number" and (bagType or 0) == 0 then
+			totalFree = totalFree + free
+			if getSlots then
+				local okS, slots = pcall(getSlots, bag)
+				if okS and type(slots) == "number" then
+					totalSlots = totalSlots + slots
+				end
+			end
+		end
+	end
+	return totalFree, totalSlots
+end
+
+-- Counts how many occupied slots in normal general-purpose bags hold any itemID in itemSet.
+function QRP.QuestBagSlotsUsed(itemSet)
+	if QRP.freshPreview or type(itemSet) ~= "table" then return 0 end
+	local getFree = C_Container and C_Container.GetContainerNumFreeSlots or GetContainerNumFreeSlots
+	local getSlots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
+	local getItemID = C_Container and C_Container.GetContainerItemID or GetContainerItemID
+	if not (getFree and getSlots and getItemID) then return 0 end
+	local maxBag = NUM_BAG_SLOTS or 4
+	local used = 0
+	for bag = 0, maxBag do
+		local okF, _, bagType = pcall(getFree, bag)
+		if okF and (bagType or 0) == 0 then
+			local okS, slots = pcall(getSlots, bag)
+			if okS and type(slots) == "number" then
+				for slot = 1, slots do
+					local okI, itemID = pcall(getItemID, bag, slot)
+					if okI and itemID and itemSet[itemID] then
+						used = used + 1
+					end
+				end
+			end
+		end
+	end
+	return used
+end
+
 function QRP.ItemName(itemID)
 	if not itemID then return "Item" end
 	if C_Item and C_Item.GetItemNameByID then
@@ -189,6 +239,7 @@ local DB_DEFAULTS = {
 	useTeleports = true,
 	assumeAllFlights = false,
 	includeNearbyFlights = true,
+	bagSpaceThreshold = 10,
 	showArrow = true,
 	plannerPos = nil,
 	plannerSize = nil,
@@ -271,6 +322,14 @@ QRP.On("ADDON_LOADED", function(addonName)
 		QRP.charDB.knownFlightNodes = {}
 	end
 
+	if type(QRP.charDB.manualSteps) == "table" then
+		for k in pairs(QRP.charDB.manualSteps) do
+			if type(k) == "number" then
+				QRP.charDB.manualSteps[k] = nil
+			end
+		end
+	end
+
 	if QRP.MinimapButton and QRP.MinimapButton.Init then
 		QRP.MinimapButton.Init()
 	end
@@ -323,7 +382,48 @@ QRP.On("QUEST_ACCEPTED", OnQuestStateChanged)
 QRP.On("QUEST_REMOVED", OnQuestStateChanged)
 QRP.On("QUEST_TURNED_IN", OnQuestStateChanged)
 QRP.On("QUEST_WATCH_UPDATE", OnQuestStateChanged)
-QRP.On("BAG_UPDATE_DELAYED", OnQuestStateChanged)
+
+local lastBagFingerprint = nil
+local function OnBagUpdateDelayed()
+	if Questie and not Questie.started then return end
+	local seen = {}
+	local ids = {}
+	local route = QRP.charDB and QRP.charDB.route
+	if type(route) == "table" then
+		for _, s in ipairs(route) do
+			if s.itemID and not seen[s.itemID] then
+				seen[s.itemID] = true
+				ids[#ids + 1] = s.itemID
+			end
+			if type(s.items) == "table" then
+				for _, it in ipairs(s.items) do
+					if it.itemID and not seen[it.itemID] then
+						seen[it.itemID] = true
+						ids[#ids + 1] = it.itemID
+					end
+				end
+			end
+		end
+	end
+	table.sort(ids)
+	local parts = {}
+	for i = 1, #ids do
+		local id = ids[i]
+		parts[i] = tostring(id) .. ":" .. tostring(QRP.BagCount(id))
+	end
+	local free = QRP.FreeBagSlots()
+	local thresh = (QRP.db and QRP.db.bagSpaceThreshold ~= nil) and QRP.db.bagSpaceThreshold or 10
+	local bagState = (thresh > 0 and free < thresh) and ("low:" .. tostring(free)) or "ok"
+	local fp = bagState .. "|" .. table.concat(parts, ",")
+	if fp == lastBagFingerprint then
+		QRP.RefreshUI()
+		return
+	end
+	lastBagFingerprint = fp
+	OnQuestStateChanged()
+end
+
+QRP.On("BAG_UPDATE_DELAYED", OnBagUpdateDelayed)
 
 --------------------------------------------------------------------------------
 -- Slash Commands
@@ -421,6 +521,25 @@ SlashCmdList["QUESTROUTE"] = function(msg)
 			if QRP.PlannerWindow and QRP.PlannerWindow.SearchForQuest then
 				QRP.PlannerWindow.SearchForQuest(arg)
 			end
+		end
+	elseif cmd == "bags" then
+		local arg = (msg or ""):match("^%s*%S+%s+(%d+)%s*$")
+		if arg then
+			local n = tonumber(arg)
+			if QRP.db then QRP.db.bagSpaceThreshold = n end
+			if QRP.RoutePlanner and QRP.RoutePlanner.InvalidateCache then
+				QRP.RoutePlanner.InvalidateCache()
+			end
+			QRP.ScheduleRecompute(0.05)
+			if n == 0 then
+				QRP.Print("Bag-space-aware routing: DISABLED (threshold 0).")
+			else
+				QRP.Print("Bag-space-aware routing threshold set to %d real free slots.", n)
+			end
+		else
+			local free, total = QRP.FreeBagSlots()
+			local thresh = (QRP.db and QRP.db.bagSpaceThreshold ~= nil) and QRP.db.bagSpaceThreshold or 10
+			QRP.Print("Real free bag slots: %d/%d (excludes reagent & specialty bags). Threshold: %d (/qrp bags <N>, 0 = off).", free, total, thresh)
 		end
 	elseif cmd == "fresh" then
 		QRP.SetFreshPreview(not QRP.freshPreview)

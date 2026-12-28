@@ -391,7 +391,8 @@ local function BestLegTime(fromPt, toPt, teleports, usedTeleports)
 		for _, tp in ipairs(teleports) do
 			if (tp.ready or 0) <= 0 and not (usedTeleports and tp.key and usedTeleports[tp.key]) and tp.dest and fromPt.map ~= tp.dest.map then
 				local via = (tp.cast or 15) + QRP.Travel.Time(tp.dest, toPt)
-				if via + 20 < best then
+				local minSave = ((tp.cd or 0) >= 900) and 120 or 20
+				if via + minSave < best then
 					best = via
 					bestTp = tp
 				end
@@ -620,27 +621,45 @@ end
 
 local function StepManualKey(s)
 	if not s then return nil end
+	local tk = s.taskKey or TaskKey(s)
+	if tk then return tk end
+	if s.kind == "ah" or s.kind == "craft" or s.kind == "bank" then
+		return "prep:" .. s.kind
+	end
 	if s.questID then return tostring(s.kind) .. ":q:" .. tostring(s.questID) end
 	if s.bookID then return "book:" .. tostring(s.bookID) end
 	if s.fpID then return "fp:" .. tostring(s.fpID) end
 	return tostring(s.kind) .. ":" .. tostring(s.label or "")
 end
 
-local function GetActivePinnedTaskKey()
-	if suppressPinOnce or QRP.freshPreview then return nil end
+local function IsManuallySkipped(t, manualSteps)
+	if not (t and manualSteps) then return false end
+	local tk = TaskKey(t)
+	if tk and manualSteps[tk] then return true end
+	local mk = StepManualKey(t)
+	if mk and manualSteps[mk] then return true end
+	return false
+end
+
+local function GetActivePinnedTaskKeys()
+	if suppressPinOnce or QRP.freshPreview then return {} end
 	if not (QRP.charDB and QRP.charDB.routeStarted and type(QRP.charDB.route) == "table") then
-		return nil
+		return {}
 	end
+	local keys = {}
+	local seen = {}
 	local m = QRP.charDB.manualSteps
-	for i, s in ipairs(QRP.charDB.route) do
+	for _, s in ipairs(QRP.charDB.route) do
 		if s and not (s.isCompletedByPlayer or s.isOptionalLong or s.isOtherFaction) then
 			local tk = s.taskKey or TaskKey(s)
-			if tk and not (m and (m[i] or m[StepManualKey(s)])) then
-				return tk
+			local mk = StepManualKey(s)
+			if tk and not seen[tk] and not (m and mk and m[mk]) then
+				seen[tk] = true
+				keys[#keys + 1] = tk
 			end
 		end
 	end
-	return nil
+	return keys
 end
 
 function Planner.Recompute(force)
@@ -648,7 +667,9 @@ function Planner.Recompute(force)
 		return lastPlan
 	end
 
-	local pinnedTaskKey = GetActivePinnedTaskKey()
+	local pinnedTaskKeys = GetActivePinnedTaskKeys()
+	local pinnedTaskKey = pinnedTaskKeys[1]
+	local manualSteps = QRP.charDB and QRP.charDB.manualSteps
 	suppressPinOnce = false
 
 	local quests = QRP.QuestAnalyzer.ScanQuestLog(force)
@@ -722,12 +743,30 @@ function Planner.Recompute(force)
 		teleports = {} -- Don't use the player's own opposite-faction Hearthstone/teleports
 	else
 		activeFlight = QRP.Travel.ActiveFlight and QRP.Travel.ActiveFlight() or nil
+		local activeTransport = nil
 		if activeFlight and activeFlight.pos then
 			startPt = activeFlight.pos
 		else
-			startPt = QRP.Travel.PlayerPoint()
+			activeTransport = QRP.Travel.ActiveTransport and QRP.Travel.ActiveTransport() or nil
+			if activeTransport and activeTransport.pos then
+				startPt = activeTransport.pos
+			else
+				startPt = QRP.Travel.PlayerPoint()
+			end
 		end
-		teleports = QRP.Travel.GetTeleports()
+		local onTaxiUnknown = (not activeFlight) and (QRP.SafeCall(UnitOnTaxi, "player") == true)
+		teleports = (onTaxiUnknown or activeTransport) and {} or QRP.Travel.GetTeleports()
+		local manualSteps = QRP.charDB and QRP.charDB.manualSteps
+		if manualSteps and #teleports > 0 then
+			local filteredTps = {}
+			for _, tp in ipairs(teleports) do
+				local mk = tostring(tp.kind) .. ":" .. tostring(tp.name or "")
+				if not manualSteps[mk] then
+					filteredTps[#filteredTps + 1] = tp
+				end
+			end
+			teleports = filteredTps
+		end
 	end
 	local speed, speedLabel = QRP.Travel.PlayerGroundSpeed()
 	local playerLevel = (not QRP.freshPreview) and QRP.SafeCall(UnitLevel, "player") or nil
@@ -919,10 +958,7 @@ function Planner.Recompute(force)
 
 		local pickupTaskIdx = nil
 		if q.isAvailable and q.starter and q.starter.pos and not inLogSet[q.questID] then
-			if q.starter.map then activeZones[q.starter.map] = true end
-			pickupRemaining[q.questID] = q.isDungeonPickup and 0 or 1
-			pickupTaskIdx = #tasks + 1
-			tasks[pickupTaskIdx] = {
+			local pTask = {
 				kind = "pickup",
 				questID = q.questID,
 				title = q.title,
@@ -941,6 +977,12 @@ function Planner.Recompute(force)
 				workSecs = (q.isCompletedByPlayer or q.isOptionalLong or q.isOtherFaction) and 0 or 10,
 				done = false,
 			}
+			if not IsManuallySkipped(pTask, manualSteps) then
+				if q.starter.map then activeZones[q.starter.map] = true end
+				pickupRemaining[q.questID] = q.isDungeonPickup and 0 or 1
+				pickupTaskIdx = #tasks + 1
+				tasks[pickupTaskIdx] = pTask
+			end
 			-- For dungeon quests (not pre-quests), only route the pickup before entering the dungeon.
 			if q.isDungeonPickup then
 				return
@@ -973,11 +1015,7 @@ function Planner.Recompute(force)
 				else
 					local cands = (obj.kind == "vendor") and obj.vendors or obj.spawns
 					if cands and #cands > 0 then
-						objCount = objCount + 1
-						for _, c in ipairs(cands) do
-							if c.map then activeZones[c.map] = true end
-						end
-						tasks[#tasks + 1] = {
+						local oTask = {
 							kind = (obj.kind == "vendor") and "buy" or "objective",
 							questID = q.questID,
 							title = q.title,
@@ -995,6 +1033,13 @@ function Planner.Recompute(force)
 							tip = optTip,
 							done = false,
 						}
+						if not IsManuallySkipped(oTask, manualSteps) then
+							objCount = objCount + 1
+							for _, c in ipairs(cands) do
+								if c.map then activeZones[c.map] = true end
+							end
+							tasks[#tasks + 1] = oTask
+						end
 					end
 				end
 			end
@@ -1012,7 +1057,7 @@ function Planner.Recompute(force)
 		end
 
 		prereqRemaining[q.questID] = objCount
-		tasks[#tasks + 1] = {
+		local tTask = {
 			kind = "turnin",
 			questID = q.questID,
 			title = q.title,
@@ -1030,6 +1075,9 @@ function Planner.Recompute(force)
 			tip = optTip,
 			done = false,
 		}
+		if not IsManuallySkipped(tTask, manualSteps) then
+			tasks[#tasks + 1] = tTask
+		end
 	end
 
 	for _, q in ipairs(quests) do AddQuestTasks(q) end
@@ -1074,7 +1122,7 @@ function Planner.Recompute(force)
 	if includeBooks and selectedCount > 0 and QRP.LibraryBooks and QRP.LibraryBooks.MissingInZones then
 		local bookZones = targetZone and { [targetZone] = true } or activeZones
 		for _, b in ipairs(QRP.LibraryBooks.MissingInZones(bookZones)) do
-			if not seenBooks[b.id] and not skippedOpt["book:" .. tostring(b.id)] then
+			if not seenBooks[b.id] and not skippedOpt["book:" .. tostring(b.id)] and not (manualSteps and manualSteps["book:" .. tostring(b.id)]) then
 				seenBooks[b.id] = true
 				bookCount = bookCount + 1
 				tasks[#tasks + 1] = {
@@ -1097,7 +1145,7 @@ function Planner.Recompute(force)
 
 	-- Prepend Town Prep steps (Bank / Craft / Auction House) so they happen BEFORE leaving town.
 	local prepTasks = {}
-	if bankItems and #bankItems > 0 then
+	if bankItems and #bankItems > 0 and not (manualSteps and manualSteps["prep:bank"]) then
 		local parts = {}
 		local tipLines = {}
 		for _, it in ipairs(bankItems) do
@@ -1120,7 +1168,7 @@ function Planner.Recompute(force)
 			done = true,
 		}
 	end
-	if #craftItems > 0 then
+	if #craftItems > 0 and not (manualSteps and manualSteps["prep:craft"]) then
 		local parts = {}
 		local tipLines = {}
 		for _, it in ipairs(craftItems) do
@@ -1145,7 +1193,7 @@ function Planner.Recompute(force)
 		}
 	end
 
-	if #ahItems > 0 then
+	if #ahItems > 0 and not (manualSteps and manualSteps["prep:ah"]) then
 		-- Find a representative target destination point (prefer a task in targetZone, else first task with a pos).
 		local targetPt = nil
 		if targetZone then
@@ -1326,6 +1374,18 @@ function Planner.Recompute(force)
 		return true
 	end
 
+	local bagThreshold = (QRP.db and QRP.db.bagSpaceThreshold ~= nil) and QRP.db.bagSpaceThreshold or 10
+	local realFreeSlots = (QRP.FreeBagSlots and QRP.FreeBagSlots()) or 40
+	local projectedFreeSlots = realFreeSlots
+	local questSlotsFreed = {}
+	if QRP.QuestAnalyzer and QRP.QuestAnalyzer.GetQuestBagSlotsFreed then
+		for _, q in ipairs(selectedQuestObjs) do
+			if q.questID then
+				questSlotsFreed[q.questID] = QRP.QuestAnalyzer.GetQuestBagSlotsFreed(q)
+			end
+		end
+	end
+
 	while remaining > 0 do
 		-- Check if any non-deferred unlocked task exists; if so, deferring pushes deferred quests to the end
 		local hasNonDeferred = false
@@ -1440,56 +1500,68 @@ function Planner.Recompute(force)
 			return (count <= 8) or ((maxX - minX) <= 20 and (maxY - minY) <= 20)
 		end
 
-		if #orderedTasks == #prepTasks and pinnedTaskKey and pinnedTaskKey:sub(1, 3) ~= "fp:" then
-			for i, t in ipairs(tasks) do
-				if not t.done and not (t.isCompletedByPlayer or t.isOptionalLong or t.isOtherFaction) then
-					local unlocked = IsTaskUnlocked(t)
-					if unlocked and (not hasNonDeferred or not IsDeferredNow(t)) and not IsPassiveDeferred(t) and not IsZoneEndDeferred(t) and TaskKey(t) == pinnedTaskKey then
-						local pCand, pLegTime, pTp
-						if t.candidates then
-							local aw = (t.kind == "buy") and 0.65 or 0.30
-							pCand, pLegTime, pTp = PickBestCandidate(curPt, t.candidates, t.anchorPos, teleports, aw, usedTeleports, playerLevel)
-						else
-							pLegTime, pTp = BestLegTime(curPt, t.pos, teleports, usedTeleports)
+		if #orderedTasks == #prepTasks and #pinnedTaskKeys > 0 then
+			local matchedIdx = nil
+			local matchedTask = nil
+			for _, pk in ipairs(pinnedTaskKeys) do
+				if pk:sub(1, 3) ~= "fp:" then
+					for i, t in ipairs(tasks) do
+						if not t.done and not (t.isCompletedByPlayer or t.isOptionalLong or t.isOtherFaction) then
+							local unlocked = IsTaskUnlocked(t)
+							if unlocked and (not hasNonDeferred or not IsDeferredNow(t)) and not IsPassiveDeferred(t) and not IsZoneEndDeferred(t) and TaskKey(t) == pk then
+								matchedIdx = i
+								matchedTask = t
+								break
+							end
 						end
-						-- Allow an unlocked quick-interaction task (pickup, turn-in, or book) or a focused
-						-- objective (e.g. Alien Ecology, Pylons) right next to the player to preempt a much
-						-- farther pinned step.
-						local preemptedByNearby = false
-						if curPt and curPt.map and type(pLegTime) == "number" then
-							for _, other in ipairs(tasks) do
-								if other ~= t and not other.done and not (other.isCompletedByPlayer or other.isOptionalLong or other.isOtherFaction) then
-									local isQuick = (other.kind == "pickup" or other.kind == "turnin" or other.kind == "chainPickup" or other.kind == "chainTurnin" or other.kind == "book")
-										and other.pos and other.pos.map == curPt.map
-									local isFocused = (not isQuick) and IsFocusedObjective(other)
-									if isQuick or isFocused then
-										local oUnlocked = IsTaskUnlocked(other)
-										if oUnlocked and (not hasNonDeferred or not IsDeferredNow(other)) and not IsPassiveDeferred(other) and not IsZoneEndDeferred(other) then
-											local oLegTime
-											if isQuick then
-												oLegTime = BestLegTime(curPt, other.pos, teleports, usedTeleports)
-											else
-												local _, legT = PickBestCandidate(curPt, other.candidates, other.anchorPos, teleports, 0.30, usedTeleports, playerLevel)
-												oLegTime = legT
-											end
-											local minAdvantage = isQuick and 25 or 30
-											if type(oLegTime) == "number" and oLegTime <= 25 and pLegTime >= oLegTime + minAdvantage then
-												preemptedByNearby = true
-												break
-											end
-										end
+					end
+					if matchedIdx then break end
+				end
+			end
+			if matchedIdx and matchedTask then
+				local i, t = matchedIdx, matchedTask
+				local pCand, pLegTime, pTp
+				if t.candidates then
+					local aw = (t.kind == "buy") and 0.65 or 0.30
+					pCand, pLegTime, pTp = PickBestCandidate(curPt, t.candidates, t.anchorPos, teleports, aw, usedTeleports, playerLevel)
+				else
+					pLegTime, pTp = BestLegTime(curPt, t.pos, teleports, usedTeleports)
+				end
+				-- Allow an unlocked quick-interaction task (pickup, turn-in, or book) or a focused
+				-- objective (e.g. Alien Ecology, Pylons) right next to the player to preempt a much
+				-- farther pinned step.
+				local preemptedByNearby = false
+				if curPt and curPt.map and type(pLegTime) == "number" then
+					for _, other in ipairs(tasks) do
+						if other ~= t and not other.done and not (other.isCompletedByPlayer or other.isOptionalLong or other.isOtherFaction) then
+							local isQuick = (other.kind == "pickup" or other.kind == "turnin" or other.kind == "chainPickup" or other.kind == "chainTurnin" or other.kind == "book")
+								and other.pos and other.pos.map == curPt.map
+							local isFocused = (not isQuick) and IsFocusedObjective(other)
+							if isQuick or isFocused then
+								local oUnlocked = IsTaskUnlocked(other)
+								if oUnlocked and (not hasNonDeferred or not IsDeferredNow(other)) and not IsPassiveDeferred(other) and not IsZoneEndDeferred(other) then
+									local oLegTime
+									if isQuick then
+										oLegTime = BestLegTime(curPt, other.pos, teleports, usedTeleports)
+									else
+										local _, legT = PickBestCandidate(curPt, other.candidates, other.anchorPos, teleports, 0.30, usedTeleports, playerLevel)
+										oLegTime = legT
+									end
+									local minAdvantage = isQuick and 60 or 90
+									if type(oLegTime) == "number" and oLegTime <= 15 and pLegTime >= oLegTime + minAdvantage then
+										preemptedByNearby = true
+										break
 									end
 								end
 							end
 						end
-						if not preemptedByNearby then
-							bestCand = pCand
-							bestTp = pTp
-							bestIdx = i
-							hasPinnedFirst = true
-						end
-						break
 					end
+				end
+				if not preemptedByNearby then
+					bestCand = pCand
+					bestTp = pTp
+					bestIdx = i
+					hasPinnedFirst = true
 				end
 			end
 		end
@@ -1517,7 +1589,8 @@ function Planner.Recompute(force)
 							for k, v in pairs(usedTeleports) do retUsed[k] = v end
 							retUsed[legTp.key] = true
 						end
-						returnPenalty = BestLegTime(resolvedPos, curPt, teleports, retUsed)
+						local retTime = BestLegTime(resolvedPos, curPt, teleports, retUsed)
+						returnPenalty = math.max(180, retTime or 0)
 					end
 					-- Penalize grinding an objective if an unlocked in-zone quest sharing the same
 					-- spot hasn't been picked up yet (prevents grinding the same mobs twice).
@@ -1535,6 +1608,26 @@ function Planner.Recompute(force)
 					-- Pure travel/penalty score so fixed workSecs never distorts ordering;
 					-- prefer same-zone pickups (grab quests on the way) and turn-ins.
 					local score = legTime + returnPenalty + overlapPenalty
+					if bagThreshold > 0 and not QRP.freshPreview then
+						local pressure = math.max(0, bagThreshold - projectedFreeSlots)
+						if pressure > 0 then
+							if t.kind == "turnin" or t.kind == "chainTurnin" then
+								local freed = (t.questID and questSlotsFreed[t.questID]) or 0
+								if freed > 0 then
+									local perSlotBonus = 45 + pressure * 15
+									local relief = math.min(900, freed * perSlotBonus)
+									score = score - relief
+									if projectedFreeSlots <= 4 and returnPenalty > 0 then
+										score = score - (returnPenalty * 0.5)
+									end
+								end
+							elseif t.kind == "objective" or t.kind == "chainObjective" or t.kind == "pickup" or t.kind == "chainPickup" then
+								if projectedFreeSlots <= 5 then
+									score = score + (6 - projectedFreeSlots) * 40
+								end
+							end
+						end
+					end
 					if curPt and resolvedPos and resolvedPos.map == curPt.map then
 						if t.kind == "pickup" or t.kind == "chainPickup" then
 							score = score - 25
@@ -1573,6 +1666,16 @@ function Planner.Recompute(force)
 		end
 
 		orderedTasks[#orderedTasks + 1] = chosen
+		if chosen.kind == "turnin" or chosen.kind == "chainTurnin" then
+			projectedFreeSlots = projectedFreeSlots + ((chosen.questID and questSlotsFreed[chosen.questID]) or 0)
+		elseif chosen.kind == "objective" or chosen.kind == "chainObjective" then
+			if chosen.itemID and ((QRP.BagCount and QRP.BagCount(chosen.itemID)) or 0) == 0 then
+				projectedFreeSlots = math.max(0, projectedFreeSlots - 1)
+				if chosen.questID then
+					questSlotsFreed[chosen.questID] = (questSlotsFreed[chosen.questID] or 0) + 1
+				end
+			end
+		end
 		if chosen.pos and not (chosen.isCompletedByPlayer or chosen.isOptionalLong or chosen.isOtherFaction) then
 			curPt = chosen.pos
 		end
@@ -1620,17 +1723,19 @@ function Planner.Recompute(force)
 					local pCount = 0
 					local oCount = 0
 					for _, cs in ipairs(cSteps) do
-						cs.prereqQuestIDs = { chosen.questID }
-						if chosen.isZoneEnd then cs.isZoneEnd = true end
-						if cs.kind == "chainPickup" then
-							pCount = pCount + 1
-						elseif cs.kind == "chainObjective" or cs.kind == "chainBuy" then
-							oCount = oCount + 1
-						elseif cs.kind == "chainTurnin" then
-							pendingTurnin[cq.questID] = true
+						if not IsManuallySkipped(cs, manualSteps) then
+							cs.prereqQuestIDs = { chosen.questID }
+							if chosen.isZoneEnd then cs.isZoneEnd = true end
+							if cs.kind == "chainPickup" then
+								pCount = pCount + 1
+							elseif cs.kind == "chainObjective" or cs.kind == "chainBuy" then
+								oCount = oCount + 1
+							elseif cs.kind == "chainTurnin" then
+								pendingTurnin[cq.questID] = true
+							end
+							tasks[#tasks + 1] = cs
+							remaining = remaining + 1
 						end
-						tasks[#tasks + 1] = cs
-						remaining = remaining + 1
 					end
 					pickupRemaining[cq.questID] = pCount
 					prereqRemaining[cq.questID] = oCount
@@ -1638,9 +1743,11 @@ function Planner.Recompute(force)
 				else
 					if nextUsed then usedTeleports = nextUsed end
 					for _, cs in ipairs(cSteps) do
-						cs.prereqQuestIDs = { chosen.questID }
-						if chosen.isZoneEnd then cs.isZoneEnd = true end
-						orderedTasks[#orderedTasks + 1] = cs
+						if not IsManuallySkipped(cs, manualSteps) then
+							cs.prereqQuestIDs = { chosen.questID }
+							if chosen.isZoneEnd then cs.isZoneEnd = true end
+							orderedTasks[#orderedTasks + 1] = cs
+						end
 					end
 					chainPt = endPt
 					curPt = endPt
@@ -1806,6 +1913,109 @@ function Planner.Recompute(force)
 		end
 	end
 
+	-- Prune town-prep (Bank / Craft / AH) items so only items needed by quests actually
+	-- scheduled in orderedTasks remain (avoids requesting items for deeper chain follow-ups
+	-- that were not included in the route).
+	local finalCraftCount = #craftItems
+	local finalAhCount = #ahItems
+	if #prepTasks > 0 then
+		local routeQuestIDs = {}
+		for i = #prepTasks + 1, #orderedTasks do
+			local task = orderedTasks[i]
+			if task.questID and not (task.isCompletedByPlayer or task.isOptionalLong or task.isOtherFaction) then
+				routeQuestIDs[task.questID] = true
+			end
+		end
+
+		local function RebuildPrepTask(pt)
+			local kept = {}
+			if pt.items then
+				for _, it in ipairs(pt.items) do
+					if it.questNeeds then
+						local activeReq = 0
+						local activeQuests = {}
+						local seenTitles = {}
+						for qid, qn in pairs(it.questNeeds) do
+							if routeQuestIDs[qid] then
+								activeReq = activeReq + (qn.count or 0)
+								if qn.title and not seenTitles[qn.title] then
+									seenTitles[qn.title] = true
+									activeQuests[#activeQuests + 1] = qn.title
+								end
+							end
+						end
+						table.sort(activeQuests)
+						local needed = activeReq - (it.have or 0)
+						if activeReq > 0 and needed > 0 then
+							kept[#kept + 1] = {
+								itemID = it.itemID,
+								itemName = it.itemName,
+								required = activeReq,
+								have = it.have,
+								needed = needed,
+								profession = it.profession,
+								quests = activeQuests,
+							}
+						end
+					else
+						kept[#kept + 1] = it
+					end
+				end
+			end
+			if #kept == 0 then return nil end
+			local parts = {}
+			local tipLines = {}
+			for _, it in ipairs(kept) do
+				parts[#parts + 1] = string.format("%s x%d", it.itemName or "Item", it.needed or 1)
+				local qStr = (it.quests and #it.quests > 0) and (" - " .. table.concat(it.quests, ", ")) or ""
+				if pt.kind == "bank" then
+					tipLines[#tipLines + 1] = string.format("%s x%d (in Bank)%s", it.itemName or "Item", it.needed or 1, qStr)
+				else
+					local pStr = it.profession and (" [" .. it.profession .. "]") or ""
+					tipLines[#tipLines + 1] = string.format("%s x%d%s%s", it.itemName or "Item", it.needed or 1, pStr, qStr)
+				end
+			end
+			pt.items = kept
+			pt.summary = table.concat(parts, ", ")
+			pt.tip = table.concat(tipLines, "\n")
+			if pt.kind == "bank" then
+				pt.workSecs = 15
+			elseif pt.kind == "craft" then
+				pt.workSecs = #kept * 20
+			elseif pt.kind == "ah" then
+				pt.workSecs = 60 + #kept * 15
+			end
+			return pt
+		end
+
+		local oldPrepCount = #prepTasks
+		local newPrepTasks = {}
+		finalCraftCount = 0
+		finalAhCount = 0
+		for i = 1, oldPrepCount do
+			local rebuilt = RebuildPrepTask(orderedTasks[i])
+			if rebuilt then
+				newPrepTasks[#newPrepTasks + 1] = rebuilt
+				if rebuilt.kind == "craft" then
+					finalCraftCount = #rebuilt.items
+				elseif rebuilt.kind == "ah" then
+					finalAhCount = #rebuilt.items
+				end
+			end
+		end
+		if #newPrepTasks ~= oldPrepCount then
+			local newOrdered = {}
+			for _, pt in ipairs(newPrepTasks) do
+				newOrdered[#newOrdered + 1] = pt
+			end
+			for i = oldPrepCount + 1, #orderedTasks do
+				newOrdered[#newOrdered + 1] = orderedTasks[i]
+			end
+			orderedTasks = newOrdered
+		end
+		prepTasks = newPrepTasks
+	end
+
 	-- Post-ordering same-zone spawn refinement: now that each task's prev/next stops are known,
 	-- re-pick the spawn candidate that minimizes travel(prev -> spawn) + travel(spawn -> next) + level penalty.
 	for i = #prepTasks + 1, #orderedTasks do
@@ -1899,8 +2109,10 @@ function Planner.Recompute(force)
 
 		local unknownFlights = QRP.Travel.UnknownFactionFlights()
 		local candidates = {}
+		local manualSteps = QRP.charDB and QRP.charDB.manualSteps
 		for _, fp in ipairs(unknownFlights) do
-			if fp.fpID ~= prePinnedFpID and not skippedOpt["fp:" .. tostring(fp.fpID)] then
+			local fpKey = "fp:" .. tostring(fp.fpID)
+			if fp.fpID ~= prePinnedFpID and not skippedOpt[fpKey] and not (manualSteps and manualSteps[fpKey]) then
 				if zoneSet[fp.map] then
 					candidates[#candidates + 1] = fp
 				else
@@ -1920,7 +2132,8 @@ function Planner.Recompute(force)
 		for _, fp in ipairs(candidates) do
 			local bestPos, bestNewTime = nil, baseTime
 			local bestNearbyPos, bestDetour = nil, 241
-			local minIns = hasPinnedFirst and (#prepTasks + 2) or 1
+			local lockFirst = hasPinnedFirst or (pinnedTaskKey ~= nil and #orderedTasks > #prepTasks)
+			local minIns = lockFirst and (#prepTasks + 2) or 1
 			for ins = minIns, #orderedTasks + 1 do
 				local prevPt
 				if ins == 1 then prevPt = startPt else prevPt = orderedTasks[ins - 1].pos end
@@ -1946,7 +2159,7 @@ function Planner.Recompute(force)
 						local testTemp = {}
 						for k, v in pairs(activeTemp) do testTemp[k] = v end
 						local nt = SimRouteTime(testList, testTemp)
-						if nt + 15 < bestNewTime then
+						if nt + 60 < bestNewTime then
 							bestNewTime = nt
 							bestPos = ins
 						elseif toFp <= 180 then
@@ -2060,14 +2273,17 @@ function Planner.Recompute(force)
 			local travelSteps, segSecs = QRP.Travel.Steps(navPt, travelDest)
 			for _, ts in ipairs(travelSteps or {}) do
 				ts.label = ts.label or (ts.kind == "fly" and ("Fly to " .. (ts.destName or ""))) or "Travel"
-				steps[#steps + 1] = ts
+				local tsKey = StepManualKey(ts)
+				if not (manualSteps and tsKey and manualSteps[tsKey]) then
+					steps[#steps + 1] = ts
+				end
 			end
 			totalTravel = totalTravel + (segSecs or 0)
 		end
 
 		if approachWp then
 			local aSecs = approachWp.secs or 15
-			steps[#steps + 1] = {
+			local aStep = {
 				kind = "road",
 				questID = task.questID,
 				map = approachWp.map,
@@ -2077,7 +2293,11 @@ function Planner.Recompute(force)
 				label = approachWp.label,
 				secs = aSecs,
 			}
-			totalTravel = totalTravel + aSecs
+			local aKey = StepManualKey(aStep)
+			if not (manualSteps and aKey and manualSteps[aKey]) then
+				steps[#steps + 1] = aStep
+				totalTravel = totalTravel + aSecs
+			end
 		end
 
 		if task.kind == "flightPickup" and task.fpID then
@@ -2206,8 +2426,9 @@ function Planner.Recompute(force)
 		questCount = selectedCount,
 		chainCount = chainCount,
 		bookCount = bookCount,
-		craftItemCount = #craftItems,
-		ahItemCount = #ahItems,
+		craftItemCount = finalCraftCount,
+		ahItemCount = finalAhCount,
+		freeBagSlots = realFreeSlots,
 		targetZone = targetZone,
 		speed = speed,
 		speedLabel = speedLabel,

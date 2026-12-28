@@ -471,6 +471,65 @@ QRP.On("TAXIMAP_OPENED", ScanTaxiMap)
 --------------------------------------------------------------------------------
 local activeFlight = nil
 
+local function SaveActiveFlight(flight)
+	if not QRP.charDB then return end
+	if flight then
+		QRP.charDB.activeFlight = {
+			fpID = flight.fpID,
+			name = flight.name,
+			map = flight.map,
+			x = flight.x,
+			y = flight.y,
+			confirmed = flight.confirmed and true or false,
+		}
+	else
+		QRP.charDB.activeFlight = nil
+	end
+end
+
+local function RestoreActiveFlight()
+	local saved = QRP.charDB and QRP.charDB.activeFlight
+	if type(saved) == "table" and saved.map and saved.x and saved.y then
+		local pos = Travel.Point(saved.map, saved.x, saved.y)
+		if pos then
+			local flight = {
+				fpID = saved.fpID,
+				name = saved.name,
+				map = saved.map,
+				x = saved.x,
+				y = saved.y,
+				pos = pos,
+				startedAt = GetTime and GetTime() or 0,
+				confirmed = true,
+			}
+			return flight
+		end
+	end
+	local route = QRP.charDB and QRP.charDB.route
+	if type(route) == "table" then
+		for _, s in ipairs(route) do
+			if s.kind == "fly" and s.destMap and s.destX and s.destY then
+				local pos = Travel.Point(s.destMap, s.destX, s.destY)
+				if pos then
+					local flight = {
+						name = s.destName,
+						map = s.destMap,
+						x = s.destX,
+						y = s.destY,
+						pos = pos,
+						startedAt = GetTime and GetTime() or 0,
+						confirmed = true,
+					}
+					SaveActiveFlight(flight)
+					return flight
+				end
+				break
+			end
+		end
+	end
+	return nil
+end
+
 local function FindFlightNodeByTaxiName(tName)
 	if type(tName) ~= "string" or tName == "" then return nil, nil end
 	local shortTaxi = (tName:match("^([^,]+)") or tName):lower():gsub("^%s+", ""):gsub("%s+$", "")
@@ -492,22 +551,75 @@ end
 
 function Travel.ActiveFlight()
 	if QRP.freshPreview then return nil end
-	if not activeFlight then return nil end
 	local onTaxi = (QRP.SafeCall(UnitOnTaxi, "player") == true)
+	if not activeFlight and onTaxi then
+		activeFlight = RestoreActiveFlight()
+	end
+	if not activeFlight then
+		if not onTaxi then SaveActiveFlight(nil) end
+		return nil
+	end
 	if onTaxi then
 		activeFlight.confirmed = true
+		SaveActiveFlight(activeFlight)
 		return activeFlight
 	end
 	local now = GetTime and GetTime() or 0
-	if not activeFlight.confirmed and (now - (activeFlight.startedAt or 0)) < 2.0 then
+	if not activeFlight.confirmed and (now - (activeFlight.startedAt or 0)) < 5.0 then
 		return activeFlight
 	end
 	activeFlight = nil
+	SaveActiveFlight(nil)
 	return nil
 end
 
 function Travel.SetActiveFlight(dest)
 	activeFlight = dest
+	SaveActiveFlight(dest)
+end
+
+local OPEN_SEA_ZONES = {
+	["The Great Sea"] = true,
+	["The Veiled Sea"] = true,
+	["The Forbidding Sea"] = true,
+}
+
+function Travel.ActiveTransport()
+	if QRP.freshPreview then return nil end
+	local overSea = false
+	if C_Map and C_Map.GetBestMapForUnit and C_Map.GetMapInfo then
+		local m = C_Map.GetBestMapForUnit("player")
+		if m then
+			local info = C_Map.GetMapInfo(m)
+			local continentType = (Enum and Enum.UIMapType and Enum.UIMapType.Continent) or 2
+			if info and info.mapType == continentType then
+				overSea = true
+			end
+		end
+	end
+	if not overSea and GetZoneText then
+		local z = QRP.SafeCall(GetZoneText)
+		if z and OPEN_SEA_ZONES[z] then
+			overSea = true
+		end
+	end
+	if not overSea then return nil end
+	local route = QRP.charDB and QRP.charDB.route
+	local first = type(route) == "table" and route[1] or nil
+	if first and (first.kind == "boat" or first.kind == "zeppelin") and first.map and first.x and first.y then
+		local pos = Travel.Point(first.map, first.x, first.y)
+		if pos then
+			return {
+				kind = first.kind,
+				map = first.map,
+				x = first.x,
+				y = first.y,
+				pos = pos,
+				label = first.label,
+			}
+		end
+	end
+	return nil
 end
 
 local function OnTakeTaxiNode(slot)
@@ -527,13 +639,15 @@ local function OnTakeTaxiNode(slot)
 		confirmed = false,
 	}
 	activeFlight = flight
+	SaveActiveFlight(flight)
 	if QRP.RoutePlanner and QRP.RoutePlanner.InvalidateCache then
 		QRP.RoutePlanner.InvalidateCache()
 	end
 	QRP.ScheduleRecompute(0.1)
-	QRP.After(2.0, function()
+	QRP.After(5.0, function()
 		if activeFlight == flight and not flight.confirmed and not (QRP.SafeCall(UnitOnTaxi, "player") == true) then
 			activeFlight = nil
+			SaveActiveFlight(nil)
 			if QRP.RoutePlanner and QRP.RoutePlanner.InvalidateCache then
 				QRP.RoutePlanner.InvalidateCache()
 			end
@@ -549,6 +663,7 @@ end
 QRP.On("PLAYER_CONTROL_LOST", function()
 	if activeFlight and (QRP.SafeCall(UnitOnTaxi, "player") == true) then
 		activeFlight.confirmed = true
+		SaveActiveFlight(activeFlight)
 		if QRP.RoutePlanner and QRP.RoutePlanner.InvalidateCache then
 			QRP.RoutePlanner.InvalidateCache()
 		end
@@ -559,6 +674,7 @@ end)
 QRP.On("PLAYER_CONTROL_GAINED", function()
 	if activeFlight and not (QRP.SafeCall(UnitOnTaxi, "player") == true) then
 		activeFlight = nil
+		SaveActiveFlight(nil)
 		if QRP.RoutePlanner and QRP.RoutePlanner.InvalidateCache then
 			QRP.RoutePlanner.InvalidateCache()
 		end
@@ -698,7 +814,7 @@ local function BuildGraph()
 			for j = i + 1, #list do
 				local a, b = list[i], list[j]
 				if a.inst == b.inst then
-					local ride = Travel.Distance(a, b) / rideSpeed * 1.15 + pen
+					local ride = Travel.Distance(a, b) / rideSpeed * 1.35 + pen
 					AddEdge(a, b, ride, "ride")
 					AddEdge(b, a, ride, "ride")
 				end

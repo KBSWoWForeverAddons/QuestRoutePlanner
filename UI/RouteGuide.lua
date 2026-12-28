@@ -76,6 +76,10 @@ end
 
 local function StepManualKey(s)
 	if not s then return nil end
+	if s.taskKey then return s.taskKey end
+	if s.kind == "ah" or s.kind == "craft" or s.kind == "bank" then
+		return "prep:" .. s.kind
+	end
 	if s.questID then return tostring(s.kind) .. ":q:" .. tostring(s.questID) end
 	if s.bookID then return "book:" .. tostring(s.bookID) end
 	if s.fpID then return "fp:" .. tostring(s.fpID) end
@@ -86,7 +90,8 @@ IsStepDone = function(i)
 	local s = Steps()[i]
 	if not s then return false end
 	local m = Manual()
-	if m[i] or m[StepManualKey(s)] then return true end
+	local mk = StepManualKey(s)
+	if mk and m[mk] then return true end
 	if QRP.freshPreview then return false end
 
 	if s.isCompletedByPlayer or s.isOptionalLong or s.isOtherFaction then return true end
@@ -181,14 +186,15 @@ local function UpdateMapCircle(step)
 
 			local fill = f:CreateTexture(nil, "ARTWORK")
 			fill:SetAllPoints()
-			fill:SetColorTexture(0.20, 0.85, 1.0, 0.18)
+			fill:SetColorTexture(0.20, 0.85, 1.0, 0.08)
 			fill:AddMaskTexture(mask)
 			f.Fill = fill
 
 			local ring = f:CreateTexture(nil, "OVERLAY")
 			ring:SetAllPoints()
 			ring:SetTexture("Interface\\Minimap\\Ping\\ping2")
-			ring:SetVertexColor(0.25, 0.90, 1.0, 0.85)
+			ring:SetBlendMode("ADD")
+			ring:SetVertexColor(0.25, 0.90, 1.0, 0.65)
 			f.Ring = ring
 
 			local lbl = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -200,7 +206,12 @@ local function UpdateMapCircle(step)
 			mapCircleFrame = f
 		end
 
-		local size = math.max(34, math.min(96, (step.areaRadius or 3.5) * 2 * cw / 100))
+		local size
+		if step.kind == "objective" or step.kind == "chainObjective" then
+			size = math.max(26, math.min(52, (step.areaRadius or 3.2) * 1.4 * cw / 100))
+		else
+			size = 24
+		end
 		mapCircleFrame:SetSize(size, size)
 		mapCircleFrame:ClearAllPoints()
 		mapCircleFrame:SetPoint("CENTER", canvas, "TOPLEFT", (step.x / 100) * cw, -(step.y / 100) * ch)
@@ -339,6 +350,34 @@ local function CreateGuideFrame()
 	countText:SetPoint("RIGHT", planBtn, "LEFT", -6, 0)
 	g.Count = countText
 
+	local bagBadge = CreateFrame("Frame", nil, hdr)
+	bagBadge:SetSize(46, 18)
+	bagBadge:SetPoint("RIGHT", countText, "LEFT", -8, 0)
+	bagBadge:EnableMouse(true)
+	bagBadge.Text = bagBadge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	bagBadge.Text:SetPoint("RIGHT", 0, 0)
+	bagBadge:SetScript("OnEnter", function(self)
+		local free, total = 0, 0
+		if QRP.FreeBagSlots then
+			free, total = QRP.FreeBagSlots()
+		end
+		local thresh = (QRP.db and QRP.db.bagSpaceThreshold ~= nil) and QRP.db.bagSpaceThreshold or 10
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:AddLine(string.format("Real Free Bag Slots: %d / %d", free, total), 1, 1, 1)
+		GameTooltip:AddLine("Excludes reagent & specialty bags", 0.7, 0.7, 0.7)
+		if thresh > 0 then
+			GameTooltip:AddLine(string.format("Turn-in pressure threshold: %d (/qrp bags <N>)", thresh), 0.45, 0.85, 1)
+			if free < thresh then
+				GameTooltip:AddLine("Low bag space: prioritizing nearby turn-ins", 1, 0.75, 0.25)
+			end
+		else
+			GameTooltip:AddLine("Bag-space routing disabled (/qrp bags <N>)", 0.7, 0.7, 0.7)
+		end
+		GameTooltip:Show()
+	end)
+	bagBadge:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	g.BagBadge = bagBadge
+
 	-- Top summary bar: ETA + Speed
 	local summary = CreateFrame("Frame", nil, g, "BackdropTemplate")
 	summary:SetHeight(18)
@@ -460,10 +499,19 @@ local function CreateGuideFrame()
 			local k = StepManualKey(s)
 			local m = Manual()
 			if k then
-				m[k] = not m[k] or nil
-			else
-				m[row.stepIndex] = not m[row.stepIndex] or nil
+				m[k] = true
 			end
+			if s and s.kind == "flightPickup" and s.fpID and QRP.charDB then
+				QRP.charDB.skippedOptionals = QRP.charDB.skippedOptionals or {}
+				QRP.charDB.skippedOptionals["fp:" .. tostring(s.fpID)] = true
+			elseif s and s.kind == "book" and s.bookID and QRP.charDB then
+				QRP.charDB.skippedOptionals = QRP.charDB.skippedOptionals or {}
+				QRP.charDB.skippedOptionals["book:" .. tostring(s.bookID)] = true
+			end
+			if QRP.RoutePlanner and QRP.RoutePlanner.InvalidateCache then
+				QRP.RoutePlanner.InvalidateCache()
+			end
+			QRP.ScheduleRecompute(0.01)
 			Guide.Refresh()
 		end)
 		rows[r] = row
@@ -563,7 +611,8 @@ local function CreateGuideFrame()
 			self.Tex:SetAlpha(0)
 			self.Text:SetText("")
 			if step.kind == "road" then
-				Manual()[curIdx] = true
+				local rk = StepManualKey(step)
+				if rk then Manual()[rk] = true end
 				Guide.Refresh()
 			end
 			return
@@ -583,7 +632,8 @@ local function CreateGuideFrame()
 		self.Text:SetText(string.format("%s\n|cff66ff99%d yd|r |cffaaaaaa(%s)|r", step.label or "Target", math.floor(dist + 0.5), QRP.FormatTime(eta)))
 
 		if dist < NEAR_YARDS and step.kind == "road" then
-			Manual()[curIdx] = true
+			local rk = StepManualKey(step)
+			if rk then Manual()[rk] = true end
 			Guide.Refresh()
 		end
 	end)
@@ -617,6 +667,20 @@ function Guide.Refresh()
 	end
 
 	guideFrame.Count:SetText(total > 0 and string.format("%d/%d", doneCount, total) or "0/0")
+	if guideFrame.BagBadge and guideFrame.BagBadge.Text then
+		local freeBags = (QRP.FreeBagSlots and QRP.FreeBagSlots()) or 0
+		local thresh = (QRP.db and QRP.db.bagSpaceThreshold ~= nil) and QRP.db.bagSpaceThreshold or 10
+		guideFrame.BagBadge.Text:SetText(string.format("Bags:%d", freeBags))
+		if thresh > 0 and freeBags <= 4 then
+			guideFrame.BagBadge.Text:SetTextColor(1.0, 0.35, 0.25)
+		elseif thresh > 0 and freeBags < thresh then
+			guideFrame.BagBadge.Text:SetTextColor(1.0, 0.82, 0.25)
+		else
+			guideFrame.BagBadge.Text:SetTextColor(0.75, 0.90, 0.75)
+		end
+		local w = guideFrame.BagBadge.Text:GetStringWidth() or 42
+		guideFrame.BagBadge:SetWidth(math.max(42, w + 4))
+	end
 	local spd, spdLabel = QRP.Travel.PlayerGroundSpeed()
 	guideFrame.Summary.Eta:SetText(total > 0 and ("Route ETA: " .. QRP.FormatTime(remSecs)) or "No route")
 	guideFrame.Summary.Speed:SetText(string.format("%s (%.1f yd/s)", spdLabel or "On foot", spd or 7.0))
