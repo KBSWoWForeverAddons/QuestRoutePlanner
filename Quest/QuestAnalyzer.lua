@@ -518,19 +518,16 @@ local function AnalyzeObjective(objIdx, rawObj, qo, QuestieDB, ZoneDB)
 						kind = "vendor"
 						workSecs = 15
 					else
-						-- Monster/object drops
+						-- Monster/object drops: sort monster sources by lowest level first so
+						-- lower-level mobs (e.g. Tar Beast 49-50) are never truncated by the spawn cap.
 						local bestRate = 0.5
+						local monsterSources = {}
 						for _, src in ipairs(item.Sources) do
 							if src.Type == "monster" and src.Id then
 								hasMonsterOrObjectSource = true
 								local nok, npc = pcall(QuestieDB.GetNPC, QuestieDB, src.Id)
 								if nok and type(npc) == "table" and npc.spawns then
-									local nPts = ExtractSpawnPoints(npc.spawns, ZoneDB, 24)
-									for _, p in ipairs(nPts) do
-										p.label = npc.name
-										if p.map then dropZones[p.map] = true end
-										spawns[#spawns + 1] = p
-									end
+									monsterSources[#monsterSources + 1] = { id = src.Id, npc = npc }
 								end
 								if QuestieDB.GetItemDroprate then
 									local dok, rate = pcall(QuestieDB.GetItemDroprate, itemID, src.Id)
@@ -551,7 +548,26 @@ local function AnalyzeObjective(objIdx, rawObj, qo, QuestieDB, ZoneDB)
 									end
 								end
 							end
-							if #spawns >= 60 then break end
+						end
+						if #monsterSources > 1 then
+							table.sort(monsterSources, function(a, b)
+								local la = a.npc.minLevel or a.npc.maxLevel or 999
+								local lb = b.npc.minLevel or b.npc.maxLevel or 999
+								if la ~= lb then return la < lb end
+								return (a.id or 0) < (b.id or 0)
+							end)
+						end
+						for _, ms in ipairs(monsterSources) do
+							local npc = ms.npc
+							local nPts = ExtractSpawnPoints(npc.spawns, ZoneDB, 16)
+							for _, p in ipairs(nPts) do
+								p.label = npc.name
+								p.minLevel = npc.minLevel
+								p.maxLevel = npc.maxLevel
+								if p.map then dropZones[p.map] = true end
+								spawns[#spawns + 1] = p
+							end
+							if #spawns >= 96 then break end
 						end
 						local estKills = math.min(40, math.ceil(rem / math.max(0.10, bestRate)))
 						workSecs = estKills * 12
@@ -564,6 +580,8 @@ local function AnalyzeObjective(objIdx, rawObj, qo, QuestieDB, ZoneDB)
 				local nPts = ExtractSpawnPoints(npc.spawns, ZoneDB, 24)
 				for _, p in ipairs(nPts) do
 					p.label = npc.name
+					p.minLevel = npc.minLevel
+					p.maxLevel = npc.maxLevel
 					spawns[#spawns + 1] = p
 				end
 			end

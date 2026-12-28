@@ -275,6 +275,12 @@ end
 --------------------------------------------------------------------------------
 -- Graph Construction
 --------------------------------------------------------------------------------
+local tempKnownFlights = nil
+local tempFlightKey = ""
+local tempGraphCache = {}
+local tempGraphCacheCount = 0
+local MAX_TEMP_GRAPH_CACHE = 8
+
 function Travel.Reset()
 	graphNodes = nil
 	graphByZone = nil
@@ -287,6 +293,8 @@ function Travel.Reset()
 	wipe(distCache)
 	distCacheRows = 0
 	wipe(nodeDistCache)
+	wipe(tempGraphCache)
+	tempGraphCacheCount = 0
 end
 
 local function CheckSpeedChange()
@@ -315,15 +323,61 @@ local function SideMatches(entrySide, playerSide)
 	return entrySide == "AH" or entrySide == tag
 end
 
-local tempKnownFlights = nil
+local function TempFlightKey(set)
+	if not set then return "" end
+	local ids = {}
+	for k, v in pairs(set) do
+		if v then ids[#ids + 1] = k end
+	end
+	if #ids == 0 then return "" end
+	table.sort(ids)
+	return table.concat(ids, ",")
+end
 
 function Travel.SetTempKnownFlights(set)
-	tempKnownFlights = set
-	graphNodes = nil
-	graphByZone = nil
-	wipe(distCache)
-	distCacheRows = 0
-	wipe(nodeDistCache)
+	local newKey = TempFlightKey(set)
+	if newKey == tempFlightKey then return end
+
+	if graphNodes then
+		if not tempGraphCache[tempFlightKey] and tempFlightKey ~= "" then
+			if tempGraphCacheCount >= MAX_TEMP_GRAPH_CACHE then
+				local baseEntry = tempGraphCache[""]
+				wipe(tempGraphCache)
+				if baseEntry then tempGraphCache[""] = baseEntry end
+				tempGraphCacheCount = 0
+			end
+			tempGraphCacheCount = tempGraphCacheCount + 1
+		end
+		tempGraphCache[tempFlightKey] = {
+			nodes = graphNodes,
+			byZone = graphByZone,
+			side = builtSide,
+			rideSpeed = builtRideSpeed,
+			distCache = distCache,
+			distCacheRows = distCacheRows,
+			nodeDistCache = nodeDistCache,
+		}
+	end
+
+	tempKnownFlights = (newKey ~= "") and set or nil
+	tempFlightKey = newKey
+
+	local cached = tempGraphCache[newKey]
+	if cached then
+		graphNodes = cached.nodes
+		graphByZone = cached.byZone
+		builtSide = cached.side
+		builtRideSpeed = cached.rideSpeed
+		distCache = cached.distCache
+		distCacheRows = cached.distCacheRows
+		nodeDistCache = cached.nodeDistCache
+	else
+		graphNodes = nil
+		graphByZone = nil
+		distCache = {}
+		distCacheRows = 0
+		nodeDistCache = {}
+	end
 end
 
 local function IsFlightKnown(fpID)
@@ -870,25 +924,29 @@ local function GetAccessNodes(pt, nodes, byZone, rideSpeed, outIdx, outCost)
 
 	local d1, d2, d3 = math.huge, math.huge, math.huge
 	local i1, i2, i3 = nil, nil, nil
-	for i = 1, #nodes do
-		local n = nodes[i]
-		if n.inst == pt.inst then
-			local d = Travel.Distance(pt, n)
-			if d < d1 then
-				d3, i3 = d2, i2
-				d2, i2 = d1, i1
-				d1, i1 = d, n.idx
-			elseif d < d2 then
-				d3, i3 = d2, i2
-				d2, i2 = d, n.idx
-			elseif d < d3 then
-				d3, i3 = d, n.idx
+	local px, py, pinst = pt.wx, pt.wy, pt.inst
+	if px then
+		for i = 1, #nodes do
+			local n = nodes[i]
+			if n.inst == pinst and n.wx then
+				local dx, dy = px - n.wx, py - n.wy
+				local d2sq = dx * dx + dy * dy
+				if d2sq < d1 then
+					d3, i3 = d2, i2
+					d2, i2 = d1, i1
+					d1, i1 = d2sq, n.idx
+				elseif d2sq < d2 then
+					d3, i3 = d2, i2
+					d2, i2 = d2sq, n.idx
+				elseif d2sq < d3 then
+					d3, i3 = d2sq, n.idx
+				end
 			end
 		end
 	end
-	if i1 then count = count + 1; outIdx[count] = i1; outCost[count] = d1 / rideSpeed * 1.25 end
-	if i2 then count = count + 1; outIdx[count] = i2; outCost[count] = d2 / rideSpeed * 1.25 end
-	if i3 then count = count + 1; outIdx[count] = i3; outCost[count] = d3 / rideSpeed * 1.25 end
+	if i1 then count = count + 1; outIdx[count] = i1; outCost[count] = math.sqrt(d1) / rideSpeed * 1.25 end
+	if i2 then count = count + 1; outIdx[count] = i2; outCost[count] = math.sqrt(d2) / rideSpeed * 1.25 end
+	if i3 then count = count + 1; outIdx[count] = i3; outCost[count] = math.sqrt(d3) / rideSpeed * 1.25 end
 	return count
 end
 

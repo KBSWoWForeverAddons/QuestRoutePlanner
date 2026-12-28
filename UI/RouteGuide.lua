@@ -11,6 +11,7 @@ local MAX_LIST_H = 340
 local NEAR_YARDS = 45
 
 local guideFrame, arrowFrame
+local mapCircleFrame, mapCircleHooked, activeCircleStep
 local rows = {}
 local scrollOffset = 0
 local lastStepKey = nil
@@ -137,6 +138,82 @@ local function CurrentStepIndex()
 	return nil
 end
 
+local function UpdateMapCircle(step)
+	activeCircleStep = step
+	pcall(function()
+		if not (WorldMapFrame and WorldMapFrame.GetCanvas) then return end
+		if not mapCircleHooked then
+			mapCircleHooked = true
+			if WorldMapFrame.HookScript then
+				WorldMapFrame:HookScript("OnShow", function()
+					UpdateMapCircle(activeCircleStep)
+				end)
+			end
+			if hooksecurefunc and WorldMapFrame.OnMapChanged then
+				hooksecurefunc(WorldMapFrame, "OnMapChanged", function()
+					UpdateMapCircle(activeCircleStep)
+				end)
+			end
+		end
+
+		if not (guideFrame and guideFrame:IsShown() and WorldMapFrame:IsShown() and step and step.map and step.x and step.y) then
+			if mapCircleFrame then mapCircleFrame:Hide() end
+			return
+		end
+		if not (WorldMapFrame.GetMapID and WorldMapFrame:GetMapID() == step.map) then
+			if mapCircleFrame then mapCircleFrame:Hide() end
+			return
+		end
+
+		local canvas = WorldMapFrame:GetCanvas()
+		if not canvas then return end
+		local cw, ch = canvas:GetWidth(), canvas:GetHeight()
+		if not (cw and ch and cw > 0 and ch > 0) then return end
+
+		if not mapCircleFrame then
+			local f = CreateFrame("Frame", "QRP_MapTargetCircle", canvas)
+			f:EnableMouse(false)
+			f:SetFrameLevel((canvas:GetFrameLevel() or 1) + 20)
+
+			local mask = f:CreateMaskTexture()
+			mask:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+			mask:SetAllPoints()
+
+			local fill = f:CreateTexture(nil, "ARTWORK")
+			fill:SetAllPoints()
+			fill:SetColorTexture(0.20, 0.85, 1.0, 0.18)
+			fill:AddMaskTexture(mask)
+			f.Fill = fill
+
+			local ring = f:CreateTexture(nil, "OVERLAY")
+			ring:SetAllPoints()
+			ring:SetTexture("Interface\\Minimap\\Ping\\ping2")
+			ring:SetVertexColor(0.25, 0.90, 1.0, 0.85)
+			f.Ring = ring
+
+			local lbl = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+			lbl:SetFont(GameFontNormal:GetFont(), 11, "OUTLINE")
+			lbl:SetPoint("BOTTOM", f, "TOP", 0, 2)
+			lbl:SetTextColor(0.45, 0.95, 1.0)
+			f.Label = lbl
+
+			mapCircleFrame = f
+		end
+
+		local size = math.max(34, math.min(96, (step.areaRadius or 3.5) * 2 * cw / 100))
+		mapCircleFrame:SetSize(size, size)
+		mapCircleFrame:ClearAllPoints()
+		mapCircleFrame:SetPoint("CENTER", canvas, "TOPLEFT", (step.x / 100) * cw, -(step.y / 100) * ch)
+		if step.mobLevelText and step.mobLevelText ~= "" then
+			mapCircleFrame.Label:SetText(step.mobLevelText)
+			mapCircleFrame.Label:Show()
+		else
+			mapCircleFrame.Label:Hide()
+		end
+		mapCircleFrame:Show()
+	end)
+end
+
 function Guide.Clear()
 	if QRP.RoutePlanner then QRP.RoutePlanner.SelectNone() end
 	if QRP.charDB then
@@ -147,6 +224,7 @@ function Guide.Clear()
 	scrollOffset = 0
 	lastStepKey = nil
 	SetWaypoint(nil)
+	UpdateMapCircle(nil)
 	QRP.ScheduleRecompute(0.01)
 end
 
@@ -343,6 +421,9 @@ local function CreateGuideFrame()
 			local s = Steps()[row.stepIndex]
 			GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 			GameTooltip:SetText((s and s.label) or "Route Step", 1, 0.82, 0)
+			if s and s.mobLevelText and s.mobLevelText ~= "" then
+				GameTooltip:AddLine(string.format("Target: %s (%s)", s.npcName or "Area", s.mobLevelText), 0.45, 0.95, 1.0)
+			end
 			if s and s.tip and s.tip ~= "" then
 				for line in (s.tip .. "\n"):gmatch("([^\n]*)\n") do
 					if line ~= "" then
@@ -523,6 +604,7 @@ function Guide.Refresh()
 		lastStepKey = stepKey
 		SetWaypoint(curStep)
 	end
+	UpdateMapCircle(curStep)
 
 	local doneCount = 0
 	local remSecs = 0
@@ -642,6 +724,7 @@ function Guide.Hide()
 	if arrowFrame then arrowFrame:Hide() end
 	if QRP.charDB then QRP.charDB.guideOpen = false end
 	SetWaypoint(nil)
+	UpdateMapCircle(nil)
 end
 
 function Guide.Toggle()

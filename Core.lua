@@ -26,6 +26,9 @@ function QRP.SetFreshPreview(enabled)
 	if QRP.QuestAnalyzer and QRP.QuestAnalyzer.ClearCache then
 		QRP.QuestAnalyzer.ClearCache()
 	end
+	if QRP.RoutePlanner and QRP.RoutePlanner.ClearPinnedStep then
+		QRP.RoutePlanner.ClearPinnedStep()
+	end
 	if QRP.RoutePlanner and QRP.RoutePlanner.InvalidateCache then
 		QRP.RoutePlanner.InvalidateCache()
 	end
@@ -366,6 +369,7 @@ SlashCmdList["QUESTROUTE"] = function(msg)
 			QRP.db.assumeAllFlights = not QRP.db.assumeAllFlights
 			QRP.Print("Assume all flight paths: %s", QRP.db.assumeAllFlights and "ON" or "OFF (known only)")
 			if QRP.Travel then QRP.Travel.Reset() end
+			if QRP.RoutePlanner and QRP.RoutePlanner.ClearPinnedStep then QRP.RoutePlanner.ClearPinnedStep() end
 			if QRP.RoutePlanner then QRP.RoutePlanner.InvalidateCache() end
 			QRP.ScheduleRecompute(0.05)
 		end
@@ -373,6 +377,7 @@ SlashCmdList["QUESTROUTE"] = function(msg)
 		if QRP.db then
 			QRP.db.includeNearbyFlights = not QRP.db.includeNearbyFlights
 			QRP.Print("Optional nearby flight point pickups: %s", QRP.db.includeNearbyFlights and "ON" or "OFF")
+			if QRP.RoutePlanner and QRP.RoutePlanner.ClearPinnedStep then QRP.RoutePlanner.ClearPinnedStep() end
 			if QRP.RoutePlanner then QRP.RoutePlanner.InvalidateCache() end
 			QRP.ScheduleRecompute(0.05)
 		end
