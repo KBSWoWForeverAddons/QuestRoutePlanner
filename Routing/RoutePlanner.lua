@@ -2078,7 +2078,7 @@ function Planner.Recompute(force)
 
 	-- Check if grabbing any unknown flight point along the way strictly saves total route time.
 	-- Skip on large dungeon prep routes (25+ steps) to avoid UI lag spikes.
-	if #orderedTasks >= 2 and #orderedTasks <= 25 and not (QRP.db and QRP.db.assumeAllFlights) then
+	if #orderedTasks >= 1 and #orderedTasks <= 25 and not (QRP.db and QRP.db.assumeAllFlights) then
 		local function SimRouteTime(taskList, tempSet)
 			local t = 0
 			local p = startPt
@@ -2132,8 +2132,11 @@ function Planner.Recompute(force)
 		for _, fp in ipairs(candidates) do
 			local bestPos, bestNewTime = nil, baseTime
 			local bestNearbyPos, bestDetour = nil, 241
-			local lockFirst = hasPinnedFirst or (pinnedTaskKey ~= nil and #orderedTasks > #prepTasks)
-			local minIns = lockFirst and (#prepTasks + 2) or 1
+			local firstPost = orderedTasks[#prepTasks + 1]
+			local leavingZoneWithLocalFp = startPt and startPt.map and fp.map == startPt.map
+				and firstPost and firstPost.map and firstPost.map ~= startPt.map
+			local lockFirst = (hasPinnedFirst or (pinnedTaskKey ~= nil and #orderedTasks > #prepTasks)) and not leavingZoneWithLocalFp
+			local minIns = lockFirst and (#prepTasks + 2) or (#prepTasks + 1)
 			for ins = minIns, #orderedTasks + 1 do
 				local prevPt
 				if ins == 1 then prevPt = startPt else prevPt = orderedTasks[ins - 1].pos end
