@@ -1,5 +1,10 @@
 # Changelog
 
+## [v1.6.1] - 2026-12-28
+
+### Fixed
+- **Local flight-point pickup before leaving a zone**: Allows an unknown flight point in your current zone (such as Marshal's Refuge in Un'Goro Crater) to be scheduled right before departing for another zone, even when a route is already running or only one task remains, while still keeping out-of-zone detours from interrupting your active step.
+
 ## [v1.6.0] - 2026-12-27
 
 ### Added
