@@ -1,5 +1,20 @@
 # Changelog
 
+## [v1.6.0] - 2026-12-27
+
+### Added
+- **Bag-space-aware routing**: Counts real free bag slots in general-purpose bags (excluding reagent and specialty bags) and automatically prioritizes nearby slot-freeing turn-ins when projected free space drops below your threshold (default `10`). Includes a color-coded `Bags:N` header badge with tooltip and `/qrp bags [N]` command (`0` to disable).
+
+### Changed
+- **Smarter cross-zone travel weighting**: Increased the long-ride terrain multiplier (`1.35x`) and raised the minimum time savings required to burn long-cooldown Hearthstones (`120s`) or detour for unknown flight points (`60s`), favoring local flight masters and active-step stability.
+- **Complete step removal on check-off**: Clicking the checkbox next to any route step (including Hearthstone, teleports, flight pickups, town prep, travel steps, or quest steps) now removes it completely and replans around it across recomputes and `/reload`.
+
+### Fixed
+- **Town-prep AH/craft pruning**: Town-prep steps now only request items needed by quests actually scheduled in the current route, preventing deeper unscheduled chain follow-ups (such as *Fragments of the Past*) from injecting unneeded Auction House purchases.
+- **Mid-flight and open-sea stability**: Persists active flight destinations across `/reload` (with a route fallback) and anchors routing while riding boats/zeppelins over open water so the planner never tells you to Hearthstone mid-flight or mid-voyage.
+- **Route stability & manual step keys**: Filtered `BAG_UPDATE_DELAYED` recomputes to route-relevant item/bag changes, preserved multi-step pinning when an objective finishes, and removed stale numeric indices from `manualSteps` that could falsely check off unrelated steps.
+- **World Map target circle**: Applied additive blending (`ADD`) to remove the solid black square behind the ring and shrunk the circle (`24 px` for point steps, `26–52 px` for objectives) so it no longer obscures map details.
+
 ## [v1.5.2] - 2026-12-27
 
 ### Added
