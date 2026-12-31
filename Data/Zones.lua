@@ -83,6 +83,8 @@ QRP.Data.CraftableItemProfessions = {
 	["healing potion"]            = "Alchemy",
 	["greater healing potion"]    = "Alchemy",
 	["free action potion"]        = "Alchemy",
+	["elixir of water walking"]   = "Alchemy",
+	["elixir of water breathing"] = "Alchemy",
 	["gyrochronatom"]             = "Engineering",
 	["bronze tube"]               = "Engineering",
 	["coarse blasting powder"]    = "Engineering",
@@ -120,6 +122,37 @@ QRP.Data.CraftableItemProfessions = {
 	["cured heavy hide"]          = "Leatherworking",
 	["heavy armor kit"]           = "Leatherworking",
 	["barbaric belt"]             = "Leatherworking",
+}
+
+-- Zones with extensive water travel or underwater quests.
+-- Used to recommend water walking / water breathing potions before leaving town.
+QRP.Data.WaterZones = {
+	[1447] = { waterWalking = true, waterBreathing = false, note = "Bay of Storms coastal & island water travel" },              -- Azshara
+	[1417] = { waterWalking = true, waterBreathing = true,  note = "Southern Arathi (Faldir's Cove) underwater quests" },       -- Arathi Highlands
+	[1439] = { waterWalking = true, waterBreathing = true,  note = "Coastal shipwrecks & underwater quests" },                  -- Darkshore
+	[1443] = { waterWalking = true, waterBreathing = true,  note = "Sar'theris Strand shellfish traps & coastal quests" },      -- Desolace
+	[1434] = { waterWalking = true, waterBreathing = true,  note = "Extensive coastline, islands & underwater quests" },        -- Stranglethorn Vale
+	[1437] = { waterWalking = true, waterBreathing = true,  note = "Menethil Bay shipwrecks & marsh travel" },                  -- Wetlands
+	[1435] = { waterWalking = true, waterBreathing = true,  note = "Marsh travel & coastal/lake quests" },                      -- Swamp of Sorrows
+	[1440] = { waterWalking = true, waterBreathing = true,  note = "Zoram Strand coastal & underwater quests" },                -- Ashenvale
+	[1445] = { waterWalking = true, waterBreathing = false, note = "Swamp & island water travel (Theramore / Alcaz)" },         -- Dustwallow Marsh
+	[1444] = { waterWalking = true, waterBreathing = false, note = "Island water travel (Feathermoon / Sardor Isle)" },         -- Feralas
+	[1425] = { waterWalking = true, waterBreathing = false, note = "Eastern coast & offshore island travel" },                  -- The Hinterlands
+	[1433] = { waterWalking = true, waterBreathing = true,  note = "Lake Everstill travel & underwater quests" },               -- Redridge Mountains
+}
+
+-- Optional pre-trip consumables recommended for water-heavy zones.
+QRP.Data.WaterPrepItems = {
+	waterWalking = {
+		itemID = 8827,
+		itemName = "Elixir of Water Walking",
+		profession = "Alchemy",
+	},
+	waterBreathing = {
+		itemID = 5996,
+		itemName = "Elixir of Water Breathing",
+		profession = "Alchemy",
+	},
 }
 
 -- Returns the best faction capital Auction House (never uses the neutral Booty Bay AH).

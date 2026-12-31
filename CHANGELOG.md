@@ -1,5 +1,12 @@
 # Changelog
 
+## [v1.7.0] - 2026-12-31
+
+### Added
+- **Water-zone potion recommendations**: When **AH/Craft Prep** is enabled, routes entering water-heavy zones now include an optional pre-trip step recommending **Elixir of Water Walking** and/or **Elixir of Water Breathing** before leaving town (without forcing an AH detour or adding ETA time). Automatically skips potions already in your bags, notes when they are in your bank, checks off independently via `prep:waterPrep`, and appears in **Copy Route** exports.
+  - **Water Walking & Water Breathing**: Arathi Highlands, Ashenvale, Darkshore, Desolace, Redridge Mountains, Stranglethorn Vale, Swamp of Sorrows, Wetlands.
+  - **Water Walking only**: Azshara, Dustwallow Marsh, Feralas, The Hinterlands.
+
 ## [v1.6.2] - 2026-12-31
 
 ### Added

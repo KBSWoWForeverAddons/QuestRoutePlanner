@@ -515,6 +515,8 @@ local function RenderRows()
 					kindColor = "|cff66ddff"
 				elseif s.kind == "craft" then
 					kindColor = "|cff66ff99"
+				elseif s.kind == "waterPrep" then
+					kindColor = "|cff44ddff"
 				elseif s.kind == "turnin" or s.kind == "chainTurnin" then
 					kindColor = "|cff33ff66"
 				elseif s.kind == "pickup" then
@@ -845,11 +847,12 @@ local function FormatRouteForExport(plan)
 
 	local prepLines = {}
 	for _, s in ipairs(plan.steps or {}) do
-		if (s.kind == "ah" or s.kind == "bank" or s.kind == "craft") and type(s.items) == "table" then
+		if (s.kind == "ah" or s.kind == "bank" or s.kind == "craft" or s.kind == "waterPrep") and type(s.items) == "table" then
 			for _, it in ipairs(s.items) do
 				local pStr = it.profession and (" [" .. it.profession .. "]") or ""
 				local qStr = (it.quests and #it.quests > 0) and (" — for " .. table.concat(it.quests, ", ")) or ""
-				prepLines[#prepLines + 1] = string.format("- %s x%d%s%s", it.itemName or "Item", it.needed or 1, pStr, qStr)
+				local optStr = (s.kind == "waterPrep") and " (Optional — buy on AH or craft)" or ""
+				prepLines[#prepLines + 1] = string.format("- %s x%d%s%s%s", it.itemName or "Item", it.needed or 1, pStr, qStr, optStr)
 			end
 		end
 	end

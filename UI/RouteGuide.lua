@@ -35,6 +35,7 @@ local STEP_ICONS = {
 	ah             = "|TInterface\\Icons\\INV_Misc_Coin_02:0|t ",
 	bank           = "|TInterface\\Icons\\INV_Box_01:0|t ",
 	craft          = "|TInterface\\Icons\\Trade_Engineering:0|t ",
+	waterPrep      = "|TInterface\\Icons\\INV_Potion_17:0|t ",
 	objective      = "|TInterface\\Icons\\INV_Sword_04:0|t ",
 	pickup         = "|TInterface\\GossipFrame\\AvailableQuestIcon:0|t ",
 	turnin         = "|TInterface\\GossipFrame\\ActiveQuestIcon:0|t ",
@@ -86,7 +87,7 @@ end
 local function StepManualKey(s)
 	if not s then return nil end
 	if s.taskKey then return s.taskKey end
-	if s.kind == "ah" or s.kind == "craft" or s.kind == "bank" then
+	if s.kind == "ah" or s.kind == "craft" or s.kind == "bank" or s.kind == "waterPrep" then
 		return "prep:" .. s.kind
 	end
 	if s.questID then return tostring(s.kind) .. ":q:" .. tostring(s.questID) end
@@ -207,7 +208,7 @@ IsStepDone = function(i)
 		if QRP.charDB and QRP.charDB.knownFlightNodes and QRP.charDB.knownFlightNodes[s.fpID] then
 			return true
 		end
-	elseif (s.kind == "ah" or s.kind == "craft" or s.kind == "bank") and type(s.items) == "table" and #s.items > 0 then
+	elseif (s.kind == "ah" or s.kind == "craft" or s.kind == "bank" or s.kind == "waterPrep") and type(s.items) == "table" and #s.items > 0 then
 		for _, it in ipairs(s.items) do
 			if QRP.BagCount(it.itemID) < (it.required or 1) then
 				return false

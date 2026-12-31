@@ -633,7 +633,7 @@ local function StepManualKey(s)
 	if not s then return nil end
 	local tk = s.taskKey or TaskKey(s)
 	if tk then return tk end
-	if s.kind == "ah" or s.kind == "craft" or s.kind == "bank" then
+	if s.kind == "ah" or s.kind == "craft" or s.kind == "bank" or s.kind == "waterPrep" then
 		return "prep:" .. s.kind
 	end
 	if s.questID then return tostring(s.kind) .. ":q:" .. tostring(s.questID) end
@@ -2225,6 +2225,82 @@ function Planner.Recompute(force)
 		end
 	end
 
+	-- Recommend water walking / water breathing potions before leaving town for water-heavy zones.
+	if includeTownPrep and not viewingOtherFactionDungeon and QRP.Data and QRP.Data.WaterZones and QRP.Data.WaterPrepItems
+		and not (manualSteps and manualSteps["prep:waterPrep"]) then
+		local needWalk, needBreath = false, false
+		local zoneNames, seenZone = {}, {}
+		local function CheckWaterZone(mapID)
+			local info = mapID and QRP.Data.WaterZones[mapID]
+			if not info then return end
+			if info.waterWalking then needWalk = true end
+			if info.waterBreathing then needBreath = true end
+			if not seenZone[mapID] then
+				seenZone[mapID] = true
+				zoneNames[#zoneNames + 1] = QRP.MapName(mapID)
+			end
+		end
+		if targetZone then
+			CheckWaterZone(targetZone)
+		end
+		for i = #prepTasks + 1, #orderedTasks do
+			local tk = orderedTasks[i]
+			if tk and tk.map and not (tk.isCompletedByPlayer or tk.isOptionalLong or tk.isOtherFaction) then
+				CheckWaterZone(tk.map)
+			end
+		end
+		if needWalk or needBreath then
+			table.sort(zoneNames)
+			local waterItems = {}
+			local parts = {}
+			local tipLines = {}
+			local function MaybeAddPotion(key)
+				local def = QRP.Data.WaterPrepItems[key]
+				if not def then return end
+				local haveBags = (QRP.BagCount and QRP.BagCount(def.itemID)) or 0
+				if haveBags >= 1 then return end
+				local haveTotal = (QRP.TotalItemCount and QRP.TotalItemCount(def.itemID)) or 0
+				local inBank = haveTotal > haveBags
+				local name = (QRP.ItemName and QRP.ItemName(def.itemID)) or def.itemName
+				if not name or name:match("^Item #") then name = def.itemName end
+				waterItems[#waterItems + 1] = {
+					itemID = def.itemID,
+					itemName = name,
+					required = 1,
+					needed = 1,
+					profession = def.profession,
+					inBank = inBank,
+				}
+				parts[#parts + 1] = name
+				if inBank then
+					tipLines[#tipLines + 1] = string.format("%s (in Bank — grab before leaving)", name)
+				else
+					tipLines[#tipLines + 1] = string.format("%s — Buy on AH or craft [%s]", name, def.profession)
+				end
+			end
+			if needWalk then MaybeAddPotion("waterWalking") end
+			if needBreath then MaybeAddPotion("waterBreathing") end
+			if #waterItems > 0 then
+				tipLines[#tipLines + 1] = "Recommended for: " .. table.concat(zoneNames, ", ")
+				table.insert(orderedTasks, #prepTasks + 1, {
+					kind = "waterPrep",
+					title = "Water Potions (Optional)",
+					items = waterItems,
+					summary = table.concat(parts, ", "),
+					tip = table.concat(tipLines, "\n"),
+					map = startPt and startPt.map or nil,
+					x = startPt and startPt.x or nil,
+					y = startPt and startPt.y or nil,
+					pos = startPt,
+					zoneName = "Before leaving town",
+					workSecs = 0,
+					isOptional = true,
+					done = true,
+				})
+			end
+		end
+	end
+
 	-- Expand orderedTasks into concrete navigation + action steps
 	local steps = {}
 	local totalTravel = 0
@@ -2365,6 +2441,8 @@ function Planner.Recompute(force)
 			label = string.format("Craft before leaving: %s", task.summary or "Quest items")
 		elseif task.kind == "ah" then
 			label = string.format("AH Buy: %s", task.summary or "Quest items")
+		elseif task.kind == "waterPrep" then
+			label = string.format("[Optional] Buy/Craft: %s", task.summary or "Water potions")
 		end
 
 		if task.isOptionalChain and (task.kind == "turnin" or task.kind == "objective" or task.kind == "buy" or task.kind == "pickup") then
