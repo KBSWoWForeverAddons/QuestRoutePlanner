@@ -9,6 +9,7 @@ local GUIDE_W = 310
 local MAX_ROWS = 10
 local MAX_LIST_H = 340
 local NEAR_YARDS = 45
+local ARRIVE_YARDS = 20
 
 local guideFrame, arrowFrame
 local mapCircleFrame, mapCircleHooked, activeCircleStep
@@ -16,6 +17,11 @@ local rows = {}
 local scrollOffset = 0
 local lastStepKey = nil
 local activeTomTomUID = nil
+local transportStepKey = nil
+local transportArrived = false
+local transportBoarded = false
+local transportStreak = 0
+local lastSamplePt, lastSampleTime = nil, nil
 
 local STEP_ICONS = {
 	fly            = "|TInterface\\GossipFrame\\TaxiGossipIcon:0|t ",
@@ -50,14 +56,17 @@ local function Manual()
 	return QRP.charDB.manualSteps
 end
 
+local GetStepTarget
+
 local function SetWaypoint(step)
 	pcall(function()
-		if not (step and step.map and step.x and step.y) then
+		local tMap, tX, tY = GetStepTarget(step)
+		if not (tMap and tX and tY) then
 			if C_Map and C_Map.ClearUserWaypoint then C_Map.ClearUserWaypoint() end
 			return
 		end
-		if C_Map and C_Map.CanSetUserWaypointOnMap and C_Map.CanSetUserWaypointOnMap(step.map) then
-			C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(step.map, step.x / 100, step.y / 100))
+		if C_Map and C_Map.CanSetUserWaypointOnMap and C_Map.CanSetUserWaypointOnMap(tMap) then
+			C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(tMap, tX / 100, tY / 100))
 			if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
 				C_SuperTrack.SetSuperTrackedUserWaypoint(true)
 			end
@@ -84,6 +93,87 @@ local function StepManualKey(s)
 	if s.bookID then return "book:" .. tostring(s.bookID) end
 	if s.fpID then return "fp:" .. tostring(s.fpID) end
 	return tostring(s.kind) .. ":" .. tostring(s.label or "")
+end
+
+local function UpdateTransportState(step)
+	if not (step and (step.kind == "boat" or step.kind == "zeppelin")) then
+		transportStepKey = nil
+		transportArrived = false
+		transportBoarded = false
+		transportStreak = 0
+		lastSamplePt, lastSampleTime = nil, nil
+		return false
+	end
+	local sk = StepManualKey(step) or (tostring(step.kind) .. ":" .. tostring(step.label or ""))
+	if sk ~= transportStepKey then
+		transportStepKey = sk
+		transportArrived = false
+		transportBoarded = false
+		transportStreak = 0
+		lastSamplePt, lastSampleTime = nil, nil
+	end
+	local dist = step.map and step.x and step.y and QRP.Travel.VectorFromPlayer(step.map, step.x, step.y)
+	if QRP.Travel.IsOverOpenSea and QRP.Travel.IsOverOpenSea() then
+		transportBoarded = true
+		return true
+	end
+	if QRP.SafeCall(IsSwimming) then
+		transportBoarded = false
+		transportStreak = 0
+		lastSamplePt, lastSampleTime = nil, nil
+	end
+	if dist and dist < ARRIVE_YARDS then
+		transportArrived = true
+	end
+	if not transportBoarded then
+		if QRP.SafeCall(UnitOnTaxi, "player") or QRP.SafeCall(IsFalling) or QRP.SafeCall(IsSwimming) then
+			transportStreak = 0
+			lastSamplePt, lastSampleTime = nil, nil
+		else
+			local now = GetTime and GetTime() or 0
+			local pt = QRP.Travel.PlayerPoint()
+			local curSpeed = QRP.SafeCall(GetUnitSpeed, "player")
+			if pt and lastSamplePt and lastSampleTime and pt.inst == lastSamplePt.inst then
+				local dt = now - lastSampleTime
+				if dt >= 0.4 and dt <= 3.0 then
+					local moved = QRP.Travel.Distance(lastSamplePt, pt)
+					local worldSpeed = moved / dt
+					if curSpeed and curSpeed < 0.5 and moved >= 3.0 and worldSpeed >= 4.0 and worldSpeed <= 35.0 then
+						transportStreak = transportStreak + 1
+						if transportStreak >= 2 then
+							transportBoarded = true
+						end
+					else
+						transportStreak = 0
+					end
+					lastSamplePt = pt
+					lastSampleTime = now
+				elseif dt > 3.0 then
+					transportStreak = 0
+					lastSamplePt = pt
+					lastSampleTime = now
+				end
+			elseif pt then
+				lastSamplePt = pt
+				lastSampleTime = now
+			end
+		end
+	end
+	if not transportBoarded and dist and dist >= NEAR_YARDS then
+		transportArrived = false
+	end
+	return transportBoarded or transportArrived
+end
+
+GetStepTarget = function(step)
+	if not step then return nil, nil, nil, false end
+	if step.kind == "fly" and QRP.SafeCall(UnitOnTaxi, "player") and step.destMap and step.destX and step.destY then
+		return step.destMap, step.destX, step.destY, true
+	end
+	if (step.kind == "boat" or step.kind == "zeppelin") and (transportBoarded or transportArrived or (QRP.Travel.IsOverOpenSea and QRP.Travel.IsOverOpenSea())) then
+		return nil, nil, nil, true
+	end
+	return step.map, step.x, step.y, false
 end
 
 IsStepDone = function(i)
@@ -130,6 +220,20 @@ IsStepDone = function(i)
 	elseif s.kind == "fly" and s.destMap then
 		local p = QRP.Travel.PlayerPoint()
 		if p and p.map == s.destMap and not QRP.SafeCall(UnitOnTaxi, "player") and ArePriorStepsDone(i) then return true end
+	elseif (s.kind == "boat" or s.kind == "zeppelin") and s.destMap then
+		if QRP.Travel.ActiveTransport and QRP.Travel.ActiveTransport() then return false end
+		local p = QRP.Travel.PlayerPoint()
+		if p and ArePriorStepsDone(i) then
+			if p.map == s.destMap then return true end
+			local fromPt = s.map and QRP.Travel.Point(s.map, s.x or 50, s.y or 50)
+			local destPt = QRP.Travel.Point(s.destMap, s.destX or 50, s.destY or 50)
+			if fromPt and destPt and fromPt.inst ~= destPt.inst and p.inst == destPt.inst then
+				return true
+			end
+		end
+	elseif (s.kind == "hearth" or s.kind == "teleport") and s.map then
+		local p = QRP.Travel.PlayerPoint()
+		if p and p.map == s.map and ArePriorStepsDone(i) then return true end
 	end
 
 	return false
@@ -161,11 +265,12 @@ local function UpdateMapCircle(step)
 			end
 		end
 
-		if not (guideFrame and guideFrame:IsShown() and WorldMapFrame:IsShown() and step and step.map and step.x and step.y) then
+		local tMap, tX, tY = GetStepTarget(step)
+		if not (guideFrame and guideFrame:IsShown() and WorldMapFrame:IsShown() and step and tMap and tX and tY) then
 			if mapCircleFrame then mapCircleFrame:Hide() end
 			return
 		end
-		if not (WorldMapFrame.GetMapID and WorldMapFrame:GetMapID() == step.map) then
+		if not (WorldMapFrame.GetMapID and WorldMapFrame:GetMapID() == tMap) then
 			if mapCircleFrame then mapCircleFrame:Hide() end
 			return
 		end
@@ -214,7 +319,7 @@ local function UpdateMapCircle(step)
 		end
 		mapCircleFrame:SetSize(size, size)
 		mapCircleFrame:ClearAllPoints()
-		mapCircleFrame:SetPoint("CENTER", canvas, "TOPLEFT", (step.x / 100) * cw, -(step.y / 100) * ch)
+		mapCircleFrame:SetPoint("CENTER", canvas, "TOPLEFT", (tX / 100) * cw, -(tY / 100) * ch)
 		if step.mobLevelText and step.mobLevelText ~= "" then
 			mapCircleFrame.Label:SetText(step.mobLevelText)
 			mapCircleFrame.Label:Show()
@@ -234,6 +339,11 @@ function Guide.Clear()
 	end
 	scrollOffset = 0
 	lastStepKey = nil
+	transportStepKey = nil
+	transportArrived = false
+	transportBoarded = false
+	transportStreak = 0
+	lastSamplePt, lastSampleTime = nil, nil
 	SetWaypoint(nil)
 	UpdateMapCircle(nil)
 	QRP.ScheduleRecompute(0.01)
@@ -566,12 +676,7 @@ local function CreateGuideFrame()
 
 		local curIdx = CurrentStepIndex()
 		local step = curIdx and Steps()[curIdx]
-		local targetMap = step and step.map
-		local targetX = step and step.x
-		local targetY = step and step.y
-		if step and step.kind == "fly" and UnitOnTaxi and UnitOnTaxi("player") and step.destMap and step.destX and step.destY then
-			targetMap, targetX, targetY = step.destMap, step.destX, step.destY
-		end
+		local targetMap, targetX, targetY, inTransit = GetStepTarget(step)
 		if not (targetMap and targetX and targetY) then
 			self.Tex:SetAlpha(0)
 			self.Text:SetText("")
@@ -582,7 +687,8 @@ local function CreateGuideFrame()
 		if not dist then
 			self.Tex:SetAlpha(angle == "continent" and 0.35 or 0)
 			self.Tex:SetRotation(0)
-			self.Text:SetText((step.label or "Target") .. "\n" .. (angle == "continent" and "|cffff6633Other Continent|r" or "..."))
+			local reason = (angle == "continent") and (inTransit and "|cff66ccffIn Transit|r" or "|cffff6633Other Continent|r") or "..."
+			self.Text:SetText((step.label or "Target") .. "\n" .. reason)
 			return
 		end
 
@@ -607,10 +713,15 @@ local function CreateGuideFrame()
 			end
 		end
 
-		if dist < 20 then
+		if dist < ARRIVE_YARDS then
 			self.Tex:SetAlpha(0)
 			self.Text:SetText("")
-			if step.kind == "road" then
+			if step.kind == "boat" or step.kind == "zeppelin" then
+				if not transportArrived then
+					transportArrived = true
+					Guide.Refresh()
+				end
+			elseif step.kind == "road" then
 				local rk = StepManualKey(step)
 				if rk then Manual()[rk] = true end
 				Guide.Refresh()
@@ -649,7 +760,9 @@ function Guide.Refresh()
 	local curIdx = CurrentStepIndex()
 
 	local curStep = curIdx and list[curIdx]
-	local stepKey = curStep and string.format("%d:%s:%.1f:%.1f", curIdx, tostring(curStep.kind), curStep.x or 0, curStep.y or 0) or nil
+	UpdateTransportState(curStep)
+	local tMap, tX, tY = GetStepTarget(curStep)
+	local stepKey = curStep and string.format("%d:%s:%s:%.1f:%.1f", curIdx, tostring(curStep.kind), tostring(tMap or 0), tX or 0, tY or 0) or nil
 	if stepKey ~= lastStepKey then
 		lastStepKey = stepKey
 		SetWaypoint(curStep)

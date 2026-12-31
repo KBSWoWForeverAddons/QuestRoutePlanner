@@ -233,7 +233,7 @@ QRP.Data.Dungeons = {
 	{ key = "1176",   areaId = 1176, name = "Zul'Farrak",            minLevel = 44, maxLevel = 54, side = "AH" },
 	{ key = "2100",   areaId = 2100, name = "Maraudon",              minLevel = 46, maxLevel = 55, side = "AH" },
 	{ key = "16620",  areaId = 16620, name = "Alcaz Prison",         minLevel = 48, maxLevel = 55, side = "AH" },
-	{ key = "1417",   areaId = 1417, areaIds = { 1417, 1477 }, name = "Sunken Temple", minLevel = 50, maxLevel = 56, side = "AH" },
+	{ key = "1417",   areaId = 1417, areaIds = { 1417, 1477 }, name = "Sunken Temple", minLevel = 50, maxLevel = 56, side = "AH", questIds = { 4143 } },
 	{ key = "1584",   areaId = 1584, name = "Blackrock Depths",      minLevel = 52, maxLevel = 60, side = "AH" },
 	{ key = "16554",  areaId = 16554, name = "Blackmaw Hold",        minLevel = 55, maxLevel = 60, side = "AH" },
 	{ key = "1583",   areaId = 1583, name = "Lower Blackrock Spire", minLevel = 55, maxLevel = 60, side = "AH" },

@@ -383,6 +383,27 @@ QRP.On("QUEST_REMOVED", OnQuestStateChanged)
 QRP.On("QUEST_TURNED_IN", OnQuestStateChanged)
 QRP.On("QUEST_WATCH_UPDATE", OnQuestStateChanged)
 
+local lastZoneKey = nil
+QRP.On("ZONE_CHANGED_NEW_AREA", function()
+	if Questie and not Questie.started then return end
+	if QRP.freshPreview then return end
+	if QRP.SafeCall(UnitOnTaxi, "player") == true then return end
+	QRP.After(0.25, function()
+		if QRP.freshPreview then return end
+		if QRP.SafeCall(UnitOnTaxi, "player") == true then return end
+		local m = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+		local z = (m and QRP.Travel and QRP.Travel.ZoneOf) and QRP.Travel.ZoneOf(m) or m
+		local overSea = (QRP.Travel and QRP.Travel.ActiveTransport and QRP.Travel.ActiveTransport() ~= nil) and true or false
+		local zoneKey = tostring(z or 0) .. ":" .. (overSea and "sea" or "land")
+		if zoneKey == lastZoneKey then return end
+		lastZoneKey = zoneKey
+		if QRP.RoutePlanner and QRP.RoutePlanner.InvalidateCache then
+			QRP.RoutePlanner.InvalidateCache()
+		end
+		QRP.ScheduleRecompute(0.1)
+	end)
+end)
+
 local lastBagFingerprint = nil
 local function OnBagUpdateDelayed()
 	if Questie and not Questie.started then return end

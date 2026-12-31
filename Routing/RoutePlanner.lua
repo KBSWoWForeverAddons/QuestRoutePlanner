@@ -23,6 +23,16 @@ local QUEST_APPROACH_WAYPOINTS = {
 		zoneName = "Tanaris",
 		secs = 15,
 	},
+	[86746] = { -- The Legashi Threat (path out of Ruins of Eldarath to Ekkal)
+		map = 1447, -- Azshara
+		x = 33.0,
+		y = 54.0,
+		label = "Ruins of Eldarath: follow path up to plateau, then head east to Ekkal",
+		zoneName = "Azshara",
+		secs = 25,
+		kinds = { pickup = true, chainPickup = true },
+		fromRect = { map = 1447, minX = 32, maxX = 48, minY = 45, maxY = 66 },
+	},
 }
 
 -- Quests whose items can be collected before picking up the quest, so the player
@@ -790,7 +800,7 @@ function Planner.Recompute(force)
 		QRP.charDB.expectedChainQuests = QRP.charDB.expectedChainQuests or {}
 		local deselected = QRP.charDB.deselectedQuests
 		if includeChains then
-			if excludeInstances and QRP.QuestAnalyzer and QRP.QuestAnalyzer.IsInstanceQuest then
+			if QRP.QuestAnalyzer and QRP.QuestAnalyzer.IsInstanceQuest then
 				for qid in pairs(QRP.charDB.expectedChainQuests) do
 					if QRP.QuestAnalyzer.IsInstanceQuest(qid) then
 						QRP.charDB.expectedChainQuests[qid] = nil
@@ -799,7 +809,7 @@ function Planner.Recompute(force)
 			end
 			for _, q in ipairs(quests) do
 				if QRP.charDB.expectedChainQuests[q.questID] and not deselected[q.questID] then
-					if excludeInstances and (q.isDungeon or q.isRaid) then
+					if q.isDungeon or q.isRaid then
 						QRP.charDB.expectedChainQuests[q.questID] = nil
 					else
 						QRP.charDB.selectedQuests[q.questID] = true
@@ -809,7 +819,7 @@ function Planner.Recompute(force)
 			end
 			for _, q in ipairs(availQuests) do
 				if QRP.charDB.expectedChainQuests[q.questID] and not deselected[q.questID] then
-					if excludeInstances and (q.isDungeon or q.isRaid) then
+					if q.isDungeon or q.isRaid then
 						QRP.charDB.expectedChainQuests[q.questID] = nil
 					else
 						QRP.charDB.selectedQuests[q.questID] = true
@@ -880,7 +890,7 @@ function Planner.Recompute(force)
 
 	local craftItems, ahItems, prepItemSet, bankItems = {}, {}, {}, {}
 	if includeTownPrep and #selectedQuestObjs > 0 and QRP.QuestAnalyzer and QRP.QuestAnalyzer.CollectTownPrepItems then
-		craftItems, ahItems, prepItemSet, bankItems = QRP.QuestAnalyzer.CollectTownPrepItems(selectedQuestObjs, activeZones, excludeInstances)
+		craftItems, ahItems, prepItemSet, bankItems = QRP.QuestAnalyzer.CollectTownPrepItems(selectedQuestObjs, activeZones, excludeInstances or (not targetDungeon))
 	end
 
 	-- Surface unselected quest-log quests whose chain leads into any active zone
@@ -895,7 +905,7 @@ function Planner.Recompute(force)
 				and not IsExcludedInstance(q)
 				and q.hasChain
 				and q.turnIn and q.turnIn.pos then
-				local followUps = QRP.QuestAnalyzer.GetChainFollowUps(q.questID, 2, excludeInstances)
+				local followUps = QRP.QuestAnalyzer.GetChainFollowUps(q.questID, 2, true)
 				for _, cq in ipairs(followUps) do
 					local matchedMap = nil
 					if cq.objectives then
@@ -936,7 +946,7 @@ function Planner.Recompute(force)
 		addedQuestIDs[q.questID] = true
 		local optTip = optChain and string.format("Unlocks '%s' in %s", optChain.title, optChain.zoneName) or nil
 		if includeChains and q.nextQuestInChain and q.nextQuestInChain > 0 and QRP.charDB and QRP.charDB.expectedChainQuests then
-			local nextIsInstance = excludeInstances and QRP.QuestAnalyzer and QRP.QuestAnalyzer.IsInstanceQuest
+			local nextIsInstance = QRP.QuestAnalyzer and QRP.QuestAnalyzer.IsInstanceQuest
 				and QRP.QuestAnalyzer.IsInstanceQuest(q.nextQuestInChain)
 			if not nextIsInstance then
 				QRP.charDB.expectedChainQuests[q.nextQuestInChain] = true
@@ -977,21 +987,22 @@ function Planner.Recompute(force)
 				workSecs = (q.isCompletedByPlayer or q.isOptionalLong or q.isOtherFaction) and 0 or 10,
 				done = false,
 			}
+			local isInstancePickup = q.isDungeonPickup or q.isDungeon or q.isRaid
 			if not IsManuallySkipped(pTask, manualSteps) then
 				if q.starter.map then activeZones[q.starter.map] = true end
-				pickupRemaining[q.questID] = q.isDungeonPickup and 0 or 1
+				pickupRemaining[q.questID] = isInstancePickup and 0 or 1
 				pickupTaskIdx = #tasks + 1
 				tasks[pickupTaskIdx] = pTask
 			end
-			-- For dungeon quests (not pre-quests), only route the pickup before entering the dungeon.
-			if q.isDungeonPickup then
+			-- For dungeon/raid quests (not pre-quests), only route the pickup before entering the instance.
+			if isInstancePickup then
 				return
 			end
 		end
 
-		-- In Dungeon mode, if the quest is already in the player's log and is an inside-the-dungeon
-		-- quest (not a pre-quest), don't emit objectives/turn-in steps before running the dungeon.
-		if targetDungeon and inLogSet[q.questID] and (q.isDungeon or q.zoneOrSort == targetDungeon) and not q.isComplete then
+		-- If the quest is already in the player's log and is an incomplete dungeon/raid
+		-- quest (not a pre-quest), don't emit objectives/turn-in steps before running the instance.
+		if inLogSet[q.questID] and (q.isDungeon or q.isRaid or (targetDungeon and q.zoneOrSort == targetDungeon)) and not q.isComplete then
 			return
 		end
 
@@ -1713,7 +1724,7 @@ function Planner.Recompute(force)
 				end
 			end
 
-			local followUps = QRP.QuestAnalyzer.GetChainFollowUps(chosen.questID, 3, excludeInstances)
+			local followUps = QRP.QuestAnalyzer.GetChainFollowUps(chosen.questID, 3, true)
 			local chainPt = curPt
 			for _, cq in ipairs(followUps) do
 				local ok, cSteps, endPt, nextUsed, deferToTasks = EvaluateChainFollowUp(chainPt, cq, nextSelTravel, teleports, usedTeleports, hasRemainingInZone, prepItemSet, activeZones)
@@ -2248,9 +2259,17 @@ function Planner.Recompute(force)
 		local isSkippableRef = task.isCompletedByPlayer or task.isOptionalLong or task.isOtherFaction
 		local approachWp = nil
 		local approachPos = nil
-		if (task.kind == "objective" or task.kind == "chainObjective") and task.questID and not usedApproach[task.questID] and not isSkippableRef then
-			local wp = QUEST_APPROACH_WAYPOINTS[task.questID]
-			if wp then
+		local wp = task.questID and not usedApproach[task.questID] and not isSkippableRef and QUEST_APPROACH_WAYPOINTS[task.questID]
+		if wp then
+			local kindMatch = wp.kinds and (wp.kinds[task.kind] == true) or (not wp.kinds and (task.kind == "objective" or task.kind == "chainObjective"))
+			local fromMatch = true
+			if wp.fromRect then
+				local r = wp.fromRect
+				fromMatch = navPt and navPt.map == r.map and navPt.x and navPt.y
+					and navPt.x >= r.minX and navPt.x <= r.maxX
+					and navPt.y >= r.minY and navPt.y <= r.maxY
+			end
+			if kindMatch and fromMatch then
 				approachWp = wp
 				approachPos = QRP.Travel.Point(wp.map, wp.x, wp.y)
 				usedApproach[task.questID] = true

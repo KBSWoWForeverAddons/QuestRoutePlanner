@@ -584,26 +584,29 @@ local OPEN_SEA_ZONES = {
 	["The Forbidding Sea"] = true,
 }
 
-function Travel.ActiveTransport()
-	if QRP.freshPreview then return nil end
-	local overSea = false
+function Travel.IsOverOpenSea()
+	if QRP.freshPreview then return false end
 	if C_Map and C_Map.GetBestMapForUnit and C_Map.GetMapInfo then
 		local m = C_Map.GetBestMapForUnit("player")
 		if m then
 			local info = C_Map.GetMapInfo(m)
 			local continentType = (Enum and Enum.UIMapType and Enum.UIMapType.Continent) or 2
 			if info and info.mapType == continentType then
-				overSea = true
+				return true
 			end
 		end
 	end
-	if not overSea and GetZoneText then
+	if GetZoneText then
 		local z = QRP.SafeCall(GetZoneText)
 		if z and OPEN_SEA_ZONES[z] then
-			overSea = true
+			return true
 		end
 	end
-	if not overSea then return nil end
+	return false
+end
+
+function Travel.ActiveTransport()
+	if not Travel.IsOverOpenSea() then return nil end
 	local route = QRP.charDB and QRP.charDB.route
 	local first = type(route) == "table" and route[1] or nil
 	if first and (first.kind == "boat" or first.kind == "zeppelin") and first.map and first.x and first.y then
@@ -969,6 +972,8 @@ local function RunDijkstra(startPt, endPt)
 				x = fromNode.x,
 				y = fromNode.y,
 				destMap = toNode.map,
+				destX = toNode.x,
+				destY = toNode.y,
 				label = e.label,
 				secs = math.floor(e.cost + 0.5),
 			}

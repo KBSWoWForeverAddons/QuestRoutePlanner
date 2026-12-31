@@ -1179,6 +1179,8 @@ function QA.GetChainFollowUps(questID, maxDepth, excludeInstances)
 			chainDepth = depth,
 			parentQuestID = questID,
 			sameStarterNPC = sameStarterNPC,
+			isDungeon = isDungeon,
+			isRaid = isRaid,
 			starter = starterPts[1],
 			starterName = starterName,
 			objectives = objs,

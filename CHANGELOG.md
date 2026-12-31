@@ -1,5 +1,15 @@
 # Changelog
 
+## [v1.6.2] - 2026-12-31
+
+### Added
+- **Ruins of Eldarath approach waypoint**: When routing from inside the Ruins of Eldarath basin in Azshara to pick up *The Legashi Threat* (Ekkal), the route now inserts an intermediary step at `(33.0, 54.0)` guiding you up the path to the plateau before heading east. Approach waypoints now support optional step-kind and starting-region filters.
+
+### Fixed
+- **Boat/zeppelin arrival & zone-change rerouting**: Boat and zeppelin steps now store destination coordinates and automatically complete once you arrive in the destination zone or continent (outside open sea), and `hearth`/`teleport` steps complete upon reaching their destination map. Added a `ZONE_CHANGED_NEW_AREA` listener so travel legs immediately refresh after docking or crossing zones without reshuffling pinned tasks.
+- **Dock pin clearing while waiting or sailing**: Walking within 20 yards of a boat/zeppelin dock pin (or departing into transit / open sea) now hides the map pin, map circle, and floating arrow while keeping the boat/zeppelin step active in the Route Guide until you arrive. Walking 45+ yards back onto land without boarding restores the pin.
+- **Dungeon/raid chain filtering & Sunken Temple quest**: Tightened instance-quest filtering so dungeon/raid follow-up quests are not auto-pulled into open-world chains or incomplete objective routes, tagged chain follow-ups with `isDungeon`/`isRaid`, and added quest `4143` to Sunken Temple.
+
 ## [v1.6.1] - 2026-12-28
 
 ### Fixed
